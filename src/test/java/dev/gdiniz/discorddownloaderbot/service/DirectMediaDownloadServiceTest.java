@@ -12,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 
@@ -69,6 +70,33 @@ class DirectMediaDownloadServiceTest {
         assertThat(service.isDirectMediaUrl("https://youtube.com/watch?v=123")).isFalse();
         assertThat(service.isDirectMediaUrl("https://twitter.com/user/status/123")).isFalse();
         assertThat(service.isDirectMediaUrl("not-a-url")).isFalse();
+    }
+
+    @Test
+    void addsExtensionFromContentTypeWhenPreferredFilenameHasNone() throws Exception {
+        server.createContext("/media", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "video/mp4");
+            byte[] body = "dummy video data".getBytes();
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+            exchange.close();
+        });
+
+        Path outputDir = tmp.resolve("corr-no-extension");
+        Files.createDirectories(outputDir);
+        Path result = service.downloadToFile(
+                "http://127.0.0.1:" + port + "/media",
+                outputDir,
+                "corr-no-extension",
+                10000,
+                "Se_vocfosse_uma_cartaParte_31_Nove_de_Pentculos-_Bruxinha_das_Cartas1080p_h264",
+                false);
+
+        assertThat(result.getFileName().toString())
+                .isEqualTo("Se_vocfosse_uma_cartaParte_31_Nove_de_Pentculos-_Bruxinha_das_Cartas1080p_h264.mp4");
+        assertThat(result).hasContent("dummy video data");
     }
 
     @Test

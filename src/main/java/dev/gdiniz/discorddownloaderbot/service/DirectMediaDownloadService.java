@@ -188,6 +188,7 @@ public class DirectMediaDownloadService {
             String filename = (preferredFilename != null && !preferredFilename.isBlank())
                     ? sanitizeFilename(preferredFilename)
                     : deriveFilename(currentUri.toString(), response);
+            filename = ensureFilenameExtension(filename, contentType);
             Path targetFile = resolveUniqueTarget(outputDir, filename, contentType);
 
             long written = 0;
@@ -280,6 +281,14 @@ public class DirectMediaDownloadService {
 
     private static String sanitizeFilename(String raw) {
         return raw.replaceAll("[^a-zA-Z0-9._-]", "_");
+    }
+
+    private static String ensureFilenameExtension(String filename, String contentType) {
+        int dot = filename.lastIndexOf('.');
+        if (dot > 0 && dot < filename.length() - 1) {
+            return filename;
+        }
+        return filename + "." + extensionFromMime(contentType);
     }
 
     private static String getExtension(String filename) {
