@@ -165,12 +165,12 @@ class CobaltServiceTest {
 
     @Test
     void mapVideoQualityHandlesExpectedValues() {
-        assertThat(CobaltService.mapVideoQuality("original")).isEqualTo("max");
+        assertThat(CobaltService.mapVideoQuality("original")).isEqualTo("1080");
         assertThat(CobaltService.mapVideoQuality("1080p")).isEqualTo("1080");
         assertThat(CobaltService.mapVideoQuality("720p")).isEqualTo("720");
         assertThat(CobaltService.mapVideoQuality("480p")).isEqualTo("480");
         assertThat(CobaltService.mapVideoQuality("360p")).isEqualTo("360");
-        assertThat(CobaltService.mapVideoQuality(null)).isEqualTo("max");
+        assertThat(CobaltService.mapVideoQuality(null)).isEqualTo("1080");
     }
 
     private static DownloadRequest request(String correlationId, String url, String quality) {

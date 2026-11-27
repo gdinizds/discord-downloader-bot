@@ -251,7 +251,7 @@ public class CobaltService {
 
     static String mapVideoQuality(String qualidade) {
         if (qualidade == null || qualidade.isBlank() || "original".equalsIgnoreCase(qualidade.strip())) {
-            return "max";
+            return "1080";
         }
         String normalized = qualidade.strip().toLowerCase(Locale.ROOT);
         if (normalized.endsWith("p")) {
