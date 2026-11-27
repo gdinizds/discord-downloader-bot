@@ -31,9 +31,9 @@ class YtDlpServiceTest {
     @Test
     void formatSelectorUsesRequestedHeightAndDefaultsTo1080() {
         assertThat(YtDlpService.formatSelector("720p"))
-                .isEqualTo("bv*[height<=720]+ba/b[height<=720]/best");
+                .isEqualTo("bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/best[height<=720]");
         assertThat(YtDlpService.formatSelector("original"))
-                .isEqualTo("bv*[height<=1080]+ba/b[height<=1080]/best");
+                .isEqualTo("bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]/best[height<=1080]");
     }
 
     @Test

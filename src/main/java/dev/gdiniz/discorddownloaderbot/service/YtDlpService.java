@@ -175,7 +175,8 @@ public class YtDlpService {
             case "144", "144p" -> 144;
             default -> 1080;
         };
-        return "bv*[height<=" + height + "]+ba/b[height<=" + height + "]/best";
+        return "bv*[ext=mp4][height<=" + height + "]+ba[ext=m4a]/b[ext=mp4][height<="
+                + height + "]/best[height<=" + height + "]";
     }
 
     private static String maxFileSize(long bytes) {
