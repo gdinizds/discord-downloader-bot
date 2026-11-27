@@ -82,7 +82,27 @@ public class DirectMediaDownloadService {
 
         log.info("Attempting direct HTTP download: correlationId={} url={}", request.correlationId(), request.url());
 
-        URI currentUri = URI.create(request.url());
+        Path targetFile = downloadToFile(request.url(), outputDir, request.correlationId(), maxBytes, null, false);
+        long written;
+        try {
+            written = Files.size(targetFile);
+        } catch (IOException e) {
+            throw new DownloadException("Failed to read downloaded file size", e);
+        }
+
+        String filename = targetFile.getFileName().toString();
+        String ext = getExtension(filename);
+        String title = filename.contains(".") ? filename.substring(0, filename.lastIndexOf('.')) : filename;
+
+        log.info("Direct HTTP download completed: correlationId={} file={} size={}",
+                request.correlationId(), filename, written);
+
+        return new DownloadResult(targetFile, title, written, ext, List.of(targetFile));
+    }
+
+    public Path downloadToFile(String mediaUrl, Path outputDir, String correlationId, long maxBytes,
+                               String preferredFilename, boolean allowInternalHost) throws DownloadException {
+        URI currentUri = URI.create(mediaUrl);
         HttpResponse<InputStream> response = null;
         int redirects = 0;
 
@@ -122,11 +142,15 @@ public class DirectMediaDownloadService {
                         throw new DownloadException("Direct download invalid redirect URI: " + location, e);
                     }
                     String nextUrl = nextUri.toString();
-                    var rejection = urlPolicy.rejectionReason(nextUrl);
-                    if (rejection.isPresent()) {
-                        log.warn("Direct download redirect rejected by UrlPolicy: correlationId={} nextUrl={} reason={}",
-                                request.correlationId(), nextUrl, rejection.get());
-                        throw new DownloadException("Direct download redirect blocked: " + rejection.get());
+                    boolean sameInternalHost = allowInternalHost && currentUri.getHost() != null
+                            && currentUri.getHost().equalsIgnoreCase(nextUri.getHost());
+                    if (!sameInternalHost) {
+                        var rejection = urlPolicy.rejectionReason(nextUrl);
+                        if (rejection.isPresent()) {
+                            log.warn("Direct download redirect rejected by UrlPolicy: correlationId={} nextUrl={} reason={}",
+                                    correlationId, nextUrl, rejection.get());
+                            throw new DownloadException("Direct download redirect blocked: " + rejection.get());
+                        }
                     }
                     currentUri = nextUri;
                     continue;
@@ -161,13 +185,10 @@ public class DirectMediaDownloadService {
                         + ") exceeds maximum limit (" + (maxBytes * 2) + ")");
             }
 
-            String filename = deriveFilename(currentUri.toString(), response);
-            Path targetFile = outputDir.resolve(filename).normalize();
-            if (!targetFile.startsWith(outputDir.normalize()) || targetFile.equals(outputDir.normalize())) {
-                log.warn("Path traversal or invalid filename detected: {} - falling back to safe name", filename);
-                filename = "download." + extensionFromMime(contentType);
-                targetFile = outputDir.resolve(filename).normalize();
-            }
+            String filename = (preferredFilename != null && !preferredFilename.isBlank())
+                    ? sanitizeFilename(preferredFilename)
+                    : deriveFilename(currentUri.toString(), response);
+            Path targetFile = resolveUniqueTarget(outputDir, filename, contentType);
 
             long written = 0;
             try (InputStream in = response.body();
@@ -185,17 +206,34 @@ public class DirectMediaDownloadService {
                 throw new DownloadException("Failed writing downloaded stream to disk", e);
             }
 
-            String ext = getExtension(filename);
-            String title = filename.contains(".") ? filename.substring(0, filename.lastIndexOf('.')) : filename;
-
-            log.info("Direct HTTP download completed: correlationId={} file={} size={}",
-                    request.correlationId(), filename, written);
-
-            return new DownloadResult(targetFile, title, written, ext, List.of(targetFile));
+            return targetFile;
         } catch (Exception e) {
             closeQuietly(response);
             throw e;
         }
+    }
+
+    private Path resolveUniqueTarget(Path outputDir, String filename, String contentType) {
+        Path normalizedDir = outputDir.normalize();
+        Path targetFile = normalizedDir.resolve(filename).normalize();
+        if (!targetFile.startsWith(normalizedDir) || targetFile.equals(normalizedDir)) {
+            log.warn("Path traversal or invalid filename detected: {} - falling back to safe name", filename);
+            filename = "download." + extensionFromMime(contentType);
+            targetFile = normalizedDir.resolve(filename).normalize();
+        }
+        if (!Files.exists(targetFile)) {
+            return targetFile;
+        }
+        int dot = filename.lastIndexOf('.');
+        String base = dot >= 0 ? filename.substring(0, dot) : filename;
+        String ext = dot >= 0 ? filename.substring(dot) : "";
+        for (int i = 1; i < 1000; i++) {
+            Path candidate = normalizedDir.resolve(base + "_" + i + ext).normalize();
+            if (!Files.exists(candidate)) {
+                return candidate;
+            }
+        }
+        return normalizedDir.resolve(base + "_" + System.nanoTime() + ext).normalize();
     }
 
     private static boolean isRedirect(int status) {

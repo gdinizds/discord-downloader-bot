@@ -4,12 +4,12 @@
 [![Redpanda](https://img.shields.io/badge/Redpanda%20%2F%20Kafka-Event--Driven-black?logo=apachekafka)](https://redpanda.com/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pg__partman%20%2B%20pg__cron-blue?logo=postgresql)](https://www.postgresql.org/)
 [![HashiCorp Vault](https://img.shields.io/badge/HashiCorp-Vault%20%26%20Consul-black?logo=vault)](https://www.vaultproject.io/)
-[![yt-dlp](https://img.shields.io/badge/yt--dlp-2026-blueviolet?logo=youtube)](https://github.com/yt-dlp/yt-dlp)
+[![Cobalt](https://img.shields.io/badge/Cobalt-API%20v11-blue)](https://github.com/imputnet/cobalt)
 [![ffmpeg](https://img.shields.io/badge/FFmpeg-libx264-green?logo=ffmpeg)](https://ffmpeg.org/)
 
 O **discord-downloader-bot** é um microserviço de alta performance, assíncrono e orientado a eventos projetado para orquestrar downloads, extração de mídia e transcodificação sob demanda no ecossistema Discord. Compilado para **GraalVM Native Image (AOT)** sobre o **Java 25** e **Spring Boot 4**, o serviço oferece inicialização instantânea, baixo consumo de memória e concorrência massiva baseada em **Virtual Threads (Project Loom)** com comunicação desacoplada via **Kafka / Redpanda**.
 
-O serviço conta com uma **arquitetura de download em duas camadas** (`GalleryDlService` como motor unificado com backend `yt-dlp` e fallback/fast-path para `DirectMediaDownloadService`), transcodificação adaptativa inteligente via **FFmpeg**, particionamento nativo de banco de dados com **`pg_partman`** e **`pg_cron`**, container com **filesystem raiz 100% somente leitura (`readOnlyRootFilesystem: true`)**, proteção corporativa **anti-SSRF** e resiliência multicamadas.
+O serviço conta com uma **arquitetura de download em duas camadas** (`CobaltService` integrando via HTTP com uma instância interna do `imputnet/cobalt` e fallback/fast-path para `DirectMediaDownloadService`), transcodificação adaptativa inteligente via **FFmpeg**, particionamento nativo de banco de dados com **`pg_partman`** e **`pg_cron`**, container com **filesystem raiz 100% somente leitura (`readOnlyRootFilesystem: true`)**, proteção corporativa **anti-SSRF** e resiliência multicamadas.
 
 ---
 
@@ -44,11 +44,11 @@ graph TD
             DO[DownloadOrchestrator - ReentrantLock Drain]
             UP[UrlPolicy - Anti-SSRF & DNS Validation]
             GCC[GuildConfigCache - Non-blocking Bounded]
-            SCHED[StaleJobSweeper & YtDlpUpdater]
+            SCHED[StaleJobSweeper]
         end
 
         subgraph Extraction & Processing Pipeline
-            GLS[GalleryDlService - Motor Unificado]
+            CS[CobaltService - Motor Cobalt API]
             DMS[DirectMediaDownloadService - 64KB Stream Fast-Path]
             FFS[FfmpegService - Transcode & Size-Targeted Compression]
             S3S[S3UploadService - AWS SDK v2]
@@ -65,8 +65,7 @@ graph TD
     subgraph External Services & Storage
         PG[(PostgreSQL - pg_partman + pg_cron)]
         S3[(Garage S3 / AWS S3 Storage)]
-        CLI_GL[gallery-dl CLI]
-        CLI_YT[yt-dlp - Backend extractor.ytdl]
+        COBALT[Cobalt API + bgutil-provider]
         CLI_FF[FFmpeg / FFprobe]
     end
 
@@ -94,12 +93,11 @@ graph TD
 
     %% Pipeline flow
     DO -->|Fast-Path se URL direta| DMS
-    DO -->|Download unificado padrão| GLS
-    GLS --> CLI_GL
-    CLI_GL -.->|extractor.ytdl sob demanda| CLI_YT
-    GLS -.->|Fallback em falha de extração| DMS
-    
-    GLS --> FFS
+    DO -->|Extração padrão| CS
+    CS -->|POST /| COBALT
+    CS -->|Stream tunnel/redirect/picker| DMS
+    CS -.->|Fallback em falha de extração| DMS
+
     DMS --> FFS
     FFS --> CLI_FF
 
@@ -131,7 +129,7 @@ sequenceDiagram
     participant Policy as UrlPolicy (Anti-SSRF)
     participant Orch as DownloadOrchestrator
     participant DB as PostgreSQL (Particionado)
-    participant Downloader as Pipeline (GalleryDlService / DirectDownload)
+    participant Downloader as Pipeline (CobaltService / DirectDownload)
     participant FFmpeg as FfmpegService
     participant S3 as Garage S3 Storage
 
@@ -162,10 +160,10 @@ sequenceDiagram
     alt URL é link direto de mídia (.mp4, .jpg, .webp, etc.)
         Orch->>Downloader: Fast-Path imediato via DirectMediaDownloadService (buffer 64KB)
         Downloader->>Downloader: Validação manual de saltos de redirect (anti-SSRF) e Content-Length
-    else URL de plataforma ou galeria
-        Orch->>Downloader: GalleryDlService (Motor Unificado)
-        Downloader->>Downloader: Cria workspace temporário isolado e executa gallery-dl
-        Downloader->>Downloader: Aciona backend yt-dlp integrado (extractor.ytdl)
+    else URL de plataforma ou carrossel
+        Orch->>Downloader: CobaltService (Motor Cobalt API)
+        Downloader->>Downloader: Chama POST / no Cobalt interno (videoQuality + filenameStyle)
+        Downloader->>Downloader: Faz streaming via DirectMediaDownloadService (tunnel, redirect ou picker até 10 itens)
         opt Falha de extração genérica
             Downloader->>Downloader: Fallback para DirectMediaDownloadService
         end
@@ -248,7 +246,7 @@ A comunicação com o broker de mensageria utiliza configurações de resiliênc
 
 | Ferramenta / Serviço | Especialidade | Mecanismo & Otimizações | Resiliência & Concorrência |
 |---|---|---|---|
-| **`GalleryDlService`** | Motor principal unificado: fotos, carrosséis, álbuns e vídeos de redes sociais e streaming (YouTube, TikTok, Twitter/X, Instagram, Reddit, etc.) | - **Backend unificado `yt-dlp`** via `extractor.ytdl.enabled=true` e `extractor.ytdl.module=yt_dlp`<br>- Preferência por formatos `avc1/h264`<br>- Proteção nativa contra vídeos gigantes via `--max-filesize` e filtro de duração em `raw-options`<br>- Limite seguro de itens em carrosséis (`--range 1-10`) e diretório plano (`-D ""`)<br>- Prefixação transparente `ytdl:` com retentativa automática em falhas do extrator nativo<br>- Cópia privada de cookies por job com repasse ao `yt-dlp` (`forward-cookies=true`) | **CircuitBreaker** (30s) + **Bulkhead** (15 chamadas) + **Retry** (2x com backoff exp). Interrupção imediata em `SourceBlockedException` e `ContentUnavailableException` sem retentativas fúteis |
+| **`CobaltService`** | Motor principal de extração: YouTube, TikTok, Twitter/X, Instagram, Reddit, Facebook, etc. | - Comunicação HTTP (`POST /`) com instância interna do `imputnet/cobalt`<br>- Mapeamento de qualidade (`original` → `max`, `1080p`, `720p`, `480p`, `360p`)<br>- Suporte a respostas `tunnel`, `redirect` e `picker` (até 10 itens)<br>- Streaming delegado ao `DirectMediaDownloadService` com permissão restrita apenas ao host interno do Cobalt | **CircuitBreaker** (30s) + **Bulkhead** (15 chamadas) + **Retry** (2x com backoff exp). Interrupção imediata em `SourceBlockedException` e `ContentUnavailableException` sem retentativas fúteis |
 | **`DirectMediaDownloadService`** | Fast-path para links diretos de mídia e fallback final para URLs simples (`.mp4`, `.mp3`, `.png`, `.jpg`, `.webp`, `.gif`, etc.) | - Fast-Path acionado diretamente antes de invocar subprocessos CLI<br>- Streaming HTTP nativo com `java.net.http.HttpClient` e `Redirect.NEVER`<br>- **Buffer de I/O de alta velocidade de 64 KB** (`65536 bytes`)<br>- Acompanhamento manual de até 5 saltos de redirect com re-inspeção DNS/anti-SSRF a cada salto (`UrlPolicy`)<br>- Validação antecipada de `Content-Length` e contagem atômica de bytes | Timeout configurável por job, proteção anti-SSRF e execução em Virtual Threads sem dependência de processos externos |
 | **`FfmpegService`** | Transcodificação, compressão inteligente e detecção de mídia | - Transcodificação para H.264 / AAC com preset `veryfast`<br>- Detecção precisa de imagens estáticas e faixas puras de áudio para evitar transcodificação indevida de CPU<br>- Cálculo matemático de taxa de bits alvo (`targetVideoBitrate`) para caber na quota do servidor (`encodeToSize`) | **CircuitBreaker** (30s) + **Bulkhead** (8 chamadas simultâneas de CPU) |
 | **`S3UploadService`** | Armazenamento de alta performance e disponibilidade | - Upload via AWS SDK v2 para Garage S3 / AWS S3<br>- Chaves estruturadas por Guild e Correlation ID<br>- URLs públicas geradas para entrega no Discord | **CircuitBreaker** (60s) + **Retry** (3x com backoff exponencial) |
@@ -260,11 +258,7 @@ A comunicação com o broker de mensageria utiliza configurações de resiliênc
 1. **Filesystem 100% Somente Leitura (`readOnlyRootFilesystem: true`):**
    - O container Kubernetes roda com o filesystem raiz totalmente imutável.
    - Os diretórios de sistema `/usr/local/bin`, `/usr/bin` e `/bin` pertencem exclusivamente ao usuário `root` e permanecem inalteráveis em tempo de execução.
-2. **Ambiente de Dependências Python Dedicado e Seguro:**
-   - Variável `PYTHONUSERBASE=/app/pydeps` apontando para volume temporário em memória (`emptyDir`).
-   - O comando de auto-update `pip3 install` utiliza a flag `--only-binary :all:`, rejeitando pacotes com código arbitrário `setup.py` e aceitando exclusivamente binários pré-compilados (`.whl`).
-   - O `YtDlpUpdater` roda via `ProcessRunner` com timeout rígido de 120 segundos, prevenindo bloqueio permanente de threads.
-3. **Validação Rigorosa Anti-SSRF (`UrlPolicy`):**
+2. **Validação Rigorosa Anti-SSRF (`UrlPolicy`):**
    - Resolução DNS inspecionada antes de delegar requisições a qualquer componente.
    - Bloqueio imediato de endereços:
      - **Loopback**: `127.0.0.0/8`, `::1`
@@ -343,7 +337,7 @@ Os comandos são sincronizados dinamicamente com o cluster Discord durante a ini
 
 - **Endpoint Prometheus**: `GET /actuator/prometheus`
 - **Distributed Tracing**: Exportação de spans OTLP com amostragem total (`probability: 1.0`).
-- **Health Indicators**: `GET /actuator/health` com verificações em cache de `ffmpeg`, `galleryDl`, `s3` e probes de liveness/readiness.
+- **Health Indicators**: `GET /actuator/health` com verificações em cache de `ffmpeg`, `cobalt`, `s3` e probes de liveness/readiness.
 
 ### Métricas de Negócio (Micrometer)
 
@@ -373,9 +367,11 @@ Os comandos são sincronizados dinamicamente com o cluster Discord durante a ini
 | `GATEWAY_GARAGE_BUCKET` | `discord-gateway-attachments` | Nome do bucket S3 utilizado para os uploads. |
 | `GARAGE_ACCESS_KEY` / `GARAGE_SECRET_KEY` | — | Credenciais de acesso ao bucket S3. |
 | `GARAGE_REGION` | `garage` | Região configurada no S3. |
+| `COBALT_URL` | `http://cobalt:9000` | URL base da instância interna do Cobalt API. |
+| `COBALT_API_KEY` | — | Chave de autenticação opcional (`Api-Key`) para o Cobalt. |
 | `FFMPEG_THREADS` | `2` | Número de threads alocadas para transcodificação de CPU. |
 | `HIKARI_MAX_POOL_SIZE` | `30` | Número máximo de conexões no pool HikariCP. |
-| `BULKHEAD_GALLERYDL_MAX_CONCURRENT` | `15` | Limite de chamadas simultâneas ao motor unificado gallery-dl. |
+| `BULKHEAD_COBALT_MAX_CONCURRENT` | `15` | Limite de chamadas simultâneas ao serviço Cobalt. |
 | `BULKHEAD_FFMPEG_MAX_CONCURRENT` | `8` | Limite de codificações simultâneas de FFmpeg. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318/v1/traces` | Endpoint do coletor OpenTelemetry (OTLP). |
 | `SPRING_CLOUD_CONSUL_HOST` | `consul-server.consul.svc.cluster.local` | Host do HashiCorp Consul para externalização de configurações. |
@@ -387,7 +383,7 @@ Os comandos são sincronizados dinamicamente com o cluster Discord durante a ini
 ### Pré-requisitos
 - **JDK 25** (Oracle GraalVM JDK 25)
 - **Docker** ou **Podman**
-- Binários CLI para execuções locais: `ffmpeg`, `ffprobe`, `yt-dlp` (com `curl-cffi`), `gallery-dl`, `deno`.
+- Binários CLI para execuções locais: `ffmpeg`, `ffprobe` (e instância Cobalt acessível via `COBALT_URL`).
 
 ### Testes e Build Local
 

@@ -80,9 +80,8 @@ downloader:
     access-key: ${downloader.s3.access-key:${GARAGE_ACCESS_KEY:${gateway.garage.access-key:}}}
     secret-key: ${downloader.s3.secret-key:${GARAGE_SECRET_KEY:${gateway.garage.secret-key:}}}
     region: ${downloader.s3.region:${GARAGE_REGION:${gateway.garage.region:garage}}}
-  ytdlp-path: /usr/local/bin/yt-dlp
-  ytdlp-update-cron: "0 0 4 * * *"
-  gallery-dl-path: /usr/local/bin/gallery-dl
+  cobalt-url: ${COBALT_URL:http://cobalt:9000}
+  cobalt-api-key: ${COBALT_API_KEY:}
   ffmpeg-path: /usr/bin/ffmpeg
   ffmpeg-threads: ${FFMPEG_THREADS:2}
   tmp-dir: /tmp/discord-downloads
@@ -99,17 +98,7 @@ topics:
 resilience4j:
   circuitbreaker:
     instances:
-      ytdlp:
-        slidingWindowSize: 10
-        failureRateThreshold: 50
-        waitDurationInOpenState: 30s
-        permittedNumberOfCallsInHalfOpenState: 3
-        ignoreExceptions:
-          - dev.gdiniz.discorddownloaderbot.dto.ContentUnavailableException
-          - dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException
-          - dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException
-          - io.github.resilience4j.bulkhead.BulkheadFullException
-      gallerydl:
+      cobalt:
         slidingWindowSize: 10
         failureRateThreshold: 50
         waitDurationInOpenState: 30s
@@ -141,17 +130,7 @@ resilience4j:
 
   retry:
     instances:
-      ytdlpRetry:
-        maxAttempts: 2
-        waitDuration: 2s
-        enableExponentialBackoff: true
-        exponentialBackoffMultiplier: 2
-        ignoreExceptions:
-          - dev.gdiniz.discorddownloaderbot.dto.ContentUnavailableException
-          - dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException
-          - dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException
-          - io.github.resilience4j.bulkhead.BulkheadFullException
-      gallerydlRetry:
+      cobaltRetry:
         maxAttempts: 2
         waitDuration: 2s
         enableExponentialBackoff: true
@@ -174,12 +153,9 @@ resilience4j:
 
   bulkhead:
     instances:
-      ytdlpBulkhead:
-        maxConcurrentCalls: ${BULKHEAD_YTDLP_MAX_CONCURRENT:15}
-        maxWaitDuration: ${BULKHEAD_YTDLP_MAX_WAIT:30s}
-      gallerydlBulkhead:
-        maxConcurrentCalls: ${BULKHEAD_GALLERYDL_MAX_CONCURRENT:${BULKHEAD_YTDLP_MAX_CONCURRENT:15}}
-        maxWaitDuration: ${BULKHEAD_GALLERYDL_MAX_WAIT:30s}
+      cobaltBulkhead:
+        maxConcurrentCalls: ${BULKHEAD_COBALT_MAX_CONCURRENT:15}
+        maxWaitDuration: ${BULKHEAD_COBALT_MAX_WAIT:30s}
       directDownloadBulkhead:
         maxConcurrentCalls: ${BULKHEAD_DIRECT_MAX_CONCURRENT:8}
         maxWaitDuration: 10s

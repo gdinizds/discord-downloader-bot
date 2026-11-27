@@ -17,7 +17,7 @@ public final class FakeTools {
         try {
             Files.createDirectories(dir);
             boolean isWin = System.getProperty("os.name").toLowerCase().contains("win");
-            for (String tool : List.of("yt-dlp", "gallery-dl", "ffmpeg", "ffprobe")) {
+            for (String tool : List.of("ffmpeg", "ffprobe")) {
                 try (var in = FakeTools.class.getResourceAsStream("/fake-tools/" + tool)) {
                     if (in == null) continue;
                     var target = dir.resolve(tool);
@@ -49,8 +49,7 @@ public final class FakeTools {
         String ext = isWin ? ".cmd" : "";
         var s3 = new DownloaderProperties.S3Properties("http://garage:3900", "bucket", "key", "secret", "garage");
         return new DownloaderProperties(s3,
-                toolsDir.resolve("yt-dlp" + ext).toString(),
-                toolsDir.resolve("gallery-dl" + ext).toString(),
+                "http://localhost:9000",
                 toolsDir.resolve("ffmpeg" + ext).toString(),
                 2,
                 tmpDir.toString(), 26_214_400L, timeoutSeconds);

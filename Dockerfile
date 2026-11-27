@@ -19,24 +19,14 @@ ENV LC_ALL=C.UTF-8
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
-        python3 \
-        python3-pip \
-        curl \
-        unzip \
         ca-certificates \
         libstdc++6 \
         zlib1g \
-    && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default,curl-cffi]" gallery-dl \
-    && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh \
-    && apt-get purge -y --auto-remove curl unzip \
     && rm -rf /var/lib/apt/lists/*
 
-ENV PYTHONUSERBASE=/app/pydeps
-ENV PATH=/app/pydeps/bin:$PATH
-
 RUN groupadd -r app && useradd -r -g app -u 1001 app \
-    && mkdir -p /tmp/discord-downloads /app/pydeps /app/cookies \
-    && chown -R app:app /tmp/discord-downloads /app/pydeps /app/cookies
+    && mkdir -p /tmp/discord-downloads \
+    && chown -R app:app /tmp/discord-downloads
 
 COPY --from=build --chown=app:app /workspace/build/native/nativeCompile/discord-downloader-bot ./discord-downloader-bot
 COPY --chown=app:app entrypoint.sh entrypoint.sh

@@ -59,7 +59,7 @@ public class DownloadOrchestrator implements DisposableBean {
 
     private record CachedSource(Optional<DownloadSource> source, long loadedAt) {}
 
-    private final GalleryDlService galleryDlService;
+    private final CobaltService cobaltService;
     private final DirectMediaDownloadService directDownloadService;
     private final FfmpegService ffmpegService;
     private final S3UploadService s3UploadService;
@@ -104,7 +104,7 @@ public class DownloadOrchestrator implements DisposableBean {
     }
 
     @Autowired
-    public DownloadOrchestrator(GalleryDlService galleryDlService,
+    public DownloadOrchestrator(CobaltService cobaltService,
                                 DirectMediaDownloadService directDownloadService,
                                 FfmpegService ffmpegService,
                                 S3UploadService s3UploadService,
@@ -115,7 +115,7 @@ public class DownloadOrchestrator implements DisposableBean {
                                 DownloaderProperties properties,
                                 MeterRegistry meterRegistry,
                                 UrlPolicy urlPolicy) {
-        this.galleryDlService = galleryDlService;
+        this.cobaltService = cobaltService;
         this.directDownloadService = directDownloadService;
         this.ffmpegService = ffmpegService;
         this.s3UploadService = s3UploadService;
@@ -138,7 +138,7 @@ public class DownloadOrchestrator implements DisposableBean {
                                 DownloaderProperties properties,
                                 MeterRegistry meterRegistry,
                                 UrlPolicy urlPolicy) {
-        this(new GalleryDlService(properties),
+        this(new CobaltService(properties, new DirectMediaDownloadService(properties, urlPolicy)),
                 new DirectMediaDownloadService(properties, urlPolicy),
                 ffmpegService,
                 s3UploadService,
@@ -253,7 +253,7 @@ public class DownloadOrchestrator implements DisposableBean {
                             MSG_IN_PROGRESS, null, null, false));
             announced.set(true);
 
-            var source = resolveSource(host);
+            resolveSource(host);
 
             job.markDownloading();
             jobRepository.save(job);
@@ -272,30 +272,30 @@ public class DownloadOrchestrator implements DisposableBean {
                     if (directErr.getMessage() != null && directErr.getMessage().toLowerCase(java.util.Locale.ROOT).contains("exceed")) {
                         throw directErr;
                     }
-                    log.info("Direct fast-path failed, attempting gallery-dl: correlationId={} error={}",
+                    log.info("Direct fast-path failed, attempting Cobalt: correlationId={} error={}",
                             request.correlationId(), directErr.getMessage());
-                    result = galleryDlService.execute(request, source, maxFileBytes);
+                    result = cobaltService.execute(request, maxFileBytes);
                 }
             } else {
                 try {
-                    result = galleryDlService.execute(request, source, maxFileBytes);
-                } catch (DownloadException galleryErr) {
+                    result = cobaltService.execute(request, maxFileBytes);
+                } catch (DownloadException cobaltErr) {
                     if (timedOut.get()
-                            || galleryErr instanceof DownloadInterruptedException
-                            || galleryErr instanceof SourceBlockedException
-                            || galleryErr instanceof ContentUnavailableException) {
-                        throw galleryErr;
+                            || cobaltErr instanceof DownloadInterruptedException
+                            || cobaltErr instanceof SourceBlockedException
+                            || cobaltErr instanceof ContentUnavailableException) {
+                        throw cobaltErr;
                     }
-                    log.info("gallery-dl failed, attempting direct download fallback: correlationId={} error={}",
-                            request.correlationId(), galleryErr.getMessage());
+                    log.info("Cobalt failed, attempting direct download fallback: correlationId={} error={}",
+                            request.correlationId(), cobaltErr.getMessage());
                     try {
                         result = directDownloadService.download(request, maxFileBytes);
                     } catch (Exception directErr) {
                         log.error("All downloaders failed: correlationId={}", request.correlationId());
-                        throw galleryErr;
+                        throw cobaltErr;
                     }
                     if (result == null) {
-                        throw galleryErr;
+                        throw cobaltErr;
                     }
                 }
             }

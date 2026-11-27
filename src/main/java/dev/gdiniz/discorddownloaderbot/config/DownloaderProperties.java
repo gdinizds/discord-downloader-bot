@@ -7,8 +7,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("downloader")
 public record DownloaderProperties(
         S3Properties s3,
-        String ytdlpPath,
-        String galleryDlPath,
+        String cobaltUrl,
+        String cobaltApiKey,
         String ffmpegPath,
         int ffmpegThreads,
         String tmpDir,
@@ -18,8 +18,8 @@ public record DownloaderProperties(
     @ConstructorBinding
     public DownloaderProperties(
             S3Properties s3,
-            String ytdlpPath,
-            @DefaultValue("/usr/local/bin/gallery-dl") String galleryDlPath,
+            @DefaultValue("http://cobalt:9000") String cobaltUrl,
+            @DefaultValue("") String cobaltApiKey,
             String ffmpegPath,
             @DefaultValue("2") int ffmpegThreads,
             String tmpDir,
@@ -27,8 +27,8 @@ public record DownloaderProperties(
             int processingTimeoutSeconds
     ) {
         this.s3 = s3;
-        this.ytdlpPath = ytdlpPath;
-        this.galleryDlPath = (galleryDlPath == null || galleryDlPath.isBlank()) ? "/usr/local/bin/gallery-dl" : galleryDlPath;
+        this.cobaltUrl = (cobaltUrl == null || cobaltUrl.isBlank()) ? "http://cobalt:9000" : cobaltUrl.replaceAll("/+$", "");
+        this.cobaltApiKey = cobaltApiKey == null ? "" : cobaltApiKey.strip();
         this.ffmpegPath = ffmpegPath;
         this.ffmpegThreads = ffmpegThreads <= 0 ? 2 : ffmpegThreads;
         this.tmpDir = tmpDir;
@@ -38,25 +38,35 @@ public record DownloaderProperties(
 
     public DownloaderProperties(
             S3Properties s3,
-            String ytdlpPath,
+            String cobaltUrl,
             String ffmpegPath,
             int ffmpegThreads,
             String tmpDir,
             long discordMaxFileBytes,
             int processingTimeoutSeconds
     ) {
-        this(s3, ytdlpPath, "/usr/local/bin/gallery-dl", ffmpegPath, ffmpegThreads, tmpDir, discordMaxFileBytes, processingTimeoutSeconds);
+        this(s3, cobaltUrl, "", ffmpegPath, ffmpegThreads, tmpDir, discordMaxFileBytes, processingTimeoutSeconds);
     }
 
     public DownloaderProperties(
             S3Properties s3,
-            String ytdlpPath,
+            String ffmpegPath,
+            int ffmpegThreads,
+            String tmpDir,
+            long discordMaxFileBytes,
+            int processingTimeoutSeconds
+    ) {
+        this(s3, "http://cobalt:9000", "", ffmpegPath, ffmpegThreads, tmpDir, discordMaxFileBytes, processingTimeoutSeconds);
+    }
+
+    public DownloaderProperties(
+            S3Properties s3,
             String ffmpegPath,
             String tmpDir,
             long discordMaxFileBytes,
             int processingTimeoutSeconds
     ) {
-        this(s3, ytdlpPath, "/usr/local/bin/gallery-dl", ffmpegPath, 2, tmpDir, discordMaxFileBytes, processingTimeoutSeconds);
+        this(s3, "http://cobalt:9000", "", ffmpegPath, 2, tmpDir, discordMaxFileBytes, processingTimeoutSeconds);
     }
 
     public record S3Properties(

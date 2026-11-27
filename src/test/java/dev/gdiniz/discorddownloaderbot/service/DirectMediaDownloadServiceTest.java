@@ -46,7 +46,7 @@ class DirectMediaDownloadServiceTest {
 
         var props = new DownloaderProperties(
                 new DownloaderProperties.S3Properties("http://localhost:3900", "b", "k", "s", "garage"),
-                "/usr/local/bin/yt-dlp", "/usr/local/bin/gallery-dl", "/usr/bin/ffmpeg", 2,
+                "/usr/bin/ffmpeg", 2,
                 tmp.toString(), 26214400L, 5);
 
         service = new DirectMediaDownloadService(props, testPolicy);

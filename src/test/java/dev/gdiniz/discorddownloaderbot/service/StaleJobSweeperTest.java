@@ -59,7 +59,7 @@ class StaleJobSweeperTest {
 
     private StaleJobSweeper sweeper(int timeoutSeconds) {
         var s3 = new DownloaderProperties.S3Properties("http://garage", "bucket", "k", "s", "garage");
-        var props = new DownloaderProperties(s3, "yt-dlp", "ffmpeg", "/tmp", 1L, timeoutSeconds);
+        var props = new DownloaderProperties(s3, "ffmpeg", "/tmp", 1L, timeoutSeconds);
         return new StaleJobSweeper(repository, props, meters, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 }
