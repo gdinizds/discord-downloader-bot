@@ -11,6 +11,8 @@ RUN ./gradlew dependencies --no-daemon -q
 COPY src src/
 RUN ./gradlew nativeCompile --no-daemon -x test
 
+FROM node:24-bookworm-slim AS yt-dlp-runtime
+
 FROM ubuntu:noble AS runtime
 WORKDIR /app
 
@@ -22,7 +24,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         libstdc++6 \
         zlib1g \
+        python3 \
+        python3-venv \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=yt-dlp-runtime /usr/local/bin/node /usr/local/bin/node
+RUN python3 -m venv /opt/yt-dlp \
+    && /opt/yt-dlp/bin/pip install --no-cache-dir \
+        yt-dlp==2026.11.23 \
+        yt-dlp-ejs==0.8.0 \
+        bgutil-ytdlp-pot-provider==2.0.2
 
 RUN groupadd -r app && useradd -r -g app -u 1001 app \
     && mkdir -p /tmp/discord-downloads \
@@ -34,8 +45,9 @@ RUN chmod +x ./entrypoint.sh ./discord-downloader-bot
 
 USER app
 
+ENV PATH="/opt/yt-dlp/bin:/usr/local/bin:/usr/bin:/bin"
+
 EXPOSE 8080
 
 ENTRYPOINT ["./entrypoint.sh"]
-
 

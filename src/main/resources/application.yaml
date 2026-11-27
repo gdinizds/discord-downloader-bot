@@ -82,6 +82,10 @@ downloader:
     region: ${downloader.s3.region:${GARAGE_REGION:${gateway.garage.region:garage}}}
   cobalt-url: ${COBALT_URL:http://cobalt:9000}
   cobalt-api-key: ${COBALT_API_KEY:}
+  ytdlp-path: ${YTDLP_PATH:/opt/yt-dlp/bin/yt-dlp}
+  ytdlp-cookies-path: ${YTDLP_COOKIES_PATH:/app/cookies-secret/cookies.txt}
+  ytdlp-provider-url: ${YTDLP_POT_PROVIDER_URL:http://127.0.0.1:4416}
+  ytdlp-proxy-url: ${YTDLP_PROXY_URL:}
   ffmpeg-path: /usr/bin/ffmpeg
   ffmpeg-threads: ${FFMPEG_THREADS:2}
   tmp-dir: /tmp/discord-downloads
@@ -106,6 +110,14 @@ resilience4j:
         ignoreExceptions:
           - dev.gdiniz.discorddownloaderbot.dto.ContentUnavailableException
           - dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException
+          - dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException
+          - io.github.resilience4j.bulkhead.BulkheadFullException
+      ytDlp:
+        slidingWindowSize: 10
+        failureRateThreshold: 50
+        waitDurationInOpenState: 30s
+        permittedNumberOfCallsInHalfOpenState: 3
+        ignoreExceptions:
           - dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException
           - io.github.resilience4j.bulkhead.BulkheadFullException
       ffmpeg:
@@ -140,6 +152,9 @@ resilience4j:
           - dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException
           - dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException
           - io.github.resilience4j.bulkhead.BulkheadFullException
+      ytDlpRetry:
+        maxAttempts: 1
+        waitDuration: 1s
       s3Retry:
         maxAttempts: 3
         waitDuration: 1s
@@ -156,6 +171,9 @@ resilience4j:
       cobaltBulkhead:
         maxConcurrentCalls: ${BULKHEAD_COBALT_MAX_CONCURRENT:15}
         maxWaitDuration: ${BULKHEAD_COBALT_MAX_WAIT:30s}
+      ytDlpBulkhead:
+        maxConcurrentCalls: ${BULKHEAD_YTDLP_MAX_CONCURRENT:6}
+        maxWaitDuration: ${BULKHEAD_YTDLP_MAX_WAIT:30s}
       directDownloadBulkhead:
         maxConcurrentCalls: ${BULKHEAD_DIRECT_MAX_CONCURRENT:8}
         maxWaitDuration: 10s

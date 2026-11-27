@@ -48,6 +48,7 @@ class DownloadOrchestratorTest {
     Path tmp;
 
     private final CobaltService cobalt = mock(CobaltService.class);
+    private final YtDlpService ytDlp = mock(YtDlpService.class);
     private final DirectMediaDownloadService directDownload = mock(DirectMediaDownloadService.class);
     private final FfmpegService ffmpeg = mock(FfmpegService.class);
     private final S3UploadService s3 = mock(S3UploadService.class);
@@ -94,6 +95,51 @@ class DownloadOrchestratorTest {
         });
         assertThat(savedStatuses).last().isEqualTo(DownloadStatus.DONE);
         assertThat(orchestrator.inFlight()).isZero();
+    }
+
+    @Test
+    void emptyDownloadIsRejectedInsteadOfUploadedAsAttachment() throws Exception {
+        var emptyFile = downloaded("corr-empty", "empty.mp4", 0);
+        when(cobalt.execute(any(), anyLong())).thenReturn(new DownloadResult(emptyFile, "empty", 0, "mp4"));
+
+        orchestrator.process(interaction("corr-empty", "https://youtube.com/shorts/empty"));
+
+        var last = sentResponses().getLast();
+        assertThat(last.content()).isEqualTo(DownloadOrchestrator.MSG_GENERIC_FAILURE);
+        assertThat(last.attachments()).isNull();
+        verify(s3, never()).upload(any(), any(), any(), anyInt());
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.FAILED);
+    }
+
+    @Test
+    void youtubeUsesYtDlpBeforeCobalt() throws Exception {
+        var file = downloaded("corr-ytdlp", "short.mp4", 2048);
+        when(ytDlp.supportsUrl("https://youtube.com/shorts/abc")).thenReturn(true);
+        when(ytDlp.execute(any(), anyLong())).thenReturn(new DownloadResult(file, "short", 2048, "mp4"));
+        when(s3.upload(any(), eq("guild-1"), eq("corr-ytdlp"), anyInt())).thenReturn("guild-1/corr-ytdlp.mp4");
+
+        orchestrator.process(interaction("corr-ytdlp", "https://youtube.com/shorts/abc"));
+
+        verify(ytDlp).execute(any(), anyLong());
+        verifyNoInteractions(cobalt);
+        assertThat(sentResponses().getLast().attachments()).singleElement()
+                .extracting(GatewayResponse.Attachment::name).isEqualTo("short.mp4");
+    }
+
+    @Test
+    void fallsBackToCobaltWhenYtDlpFails() throws Exception {
+        var file = downloaded("corr-ytdlp-fallback", "short.mp4", 2048);
+        when(ytDlp.supportsUrl("https://youtube.com/shorts/abc")).thenReturn(true);
+        when(ytDlp.execute(any(), anyLong())).thenThrow(new DownloadException("yt-dlp unavailable"));
+        when(cobalt.execute(any(), anyLong())).thenReturn(new DownloadResult(file, "short", 2048, "mp4"));
+        when(s3.upload(any(), eq("guild-1"), eq("corr-ytdlp-fallback"), anyInt()))
+                .thenReturn("guild-1/corr-ytdlp-fallback.mp4");
+
+        orchestrator.process(interaction("corr-ytdlp-fallback", "https://youtube.com/shorts/abc"));
+
+        verify(ytDlp).execute(any(), anyLong());
+        verify(cobalt).execute(any(), anyLong());
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.DONE);
     }
 
     @Test
@@ -296,7 +342,8 @@ class DownloadOrchestratorTest {
 
     private DownloadOrchestrator orchestrator(int timeoutSeconds) {
         return new DownloadOrchestrator(cobalt, directDownload, ffmpeg, s3, sources, jobs, guildConfigs, responses,
-                FakeTools.properties(tmp, tmp.resolve("work"), timeoutSeconds), new SimpleMeterRegistry(), urlPolicy);
+                FakeTools.properties(tmp, tmp.resolve("work"), timeoutSeconds), new SimpleMeterRegistry(), urlPolicy,
+                ytDlp);
     }
 
     private Path downloaded(String correlationId, String name, long size) throws Exception {

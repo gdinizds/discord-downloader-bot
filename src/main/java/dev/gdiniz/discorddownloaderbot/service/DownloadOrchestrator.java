@@ -70,6 +70,7 @@ public class DownloadOrchestrator implements DisposableBean {
     private final DownloaderProperties properties;
     private final MeterRegistry meterRegistry;
     private final UrlPolicy urlPolicy;
+    private final YtDlpService ytDlpService;
     private final ScheduledExecutorService timeoutScheduler =
             Executors.newScheduledThreadPool(1, Thread.ofVirtual().name("download-timeout-", 0).factory());
 
@@ -114,7 +115,8 @@ public class DownloadOrchestrator implements DisposableBean {
                                 ResponseProducer responseProducer,
                                 DownloaderProperties properties,
                                 MeterRegistry meterRegistry,
-                                UrlPolicy urlPolicy) {
+                                UrlPolicy urlPolicy,
+                                YtDlpService ytDlpService) {
         this.cobaltService = cobaltService;
         this.directDownloadService = directDownloadService;
         this.ffmpegService = ffmpegService;
@@ -126,7 +128,23 @@ public class DownloadOrchestrator implements DisposableBean {
         this.properties = properties;
         this.meterRegistry = meterRegistry;
         this.urlPolicy = urlPolicy;
+        this.ytDlpService = ytDlpService;
         meterRegistry.gauge("downloader.job.in_flight", inFlight);
+    }
+
+    public DownloadOrchestrator(CobaltService cobaltService,
+                                DirectMediaDownloadService directDownloadService,
+                                FfmpegService ffmpegService,
+                                S3UploadService s3UploadService,
+                                DownloadSourceRepository sourceRepository,
+                                DownloadJobRepository jobRepository,
+                                GuildConfigCache guildConfigCache,
+                                ResponseProducer responseProducer,
+                                DownloaderProperties properties,
+                                MeterRegistry meterRegistry,
+                                UrlPolicy urlPolicy) {
+        this(cobaltService, directDownloadService, ffmpegService, s3UploadService, sourceRepository,
+                jobRepository, guildConfigCache, responseProducer, properties, meterRegistry, urlPolicy, null);
     }
 
     public DownloadOrchestrator(FfmpegService ffmpegService,
@@ -276,6 +294,17 @@ public class DownloadOrchestrator implements DisposableBean {
                             request.correlationId(), directErr.getMessage());
                     result = cobaltService.execute(request, maxFileBytes);
                 }
+            } else if (ytDlpService != null && ytDlpService.supportsUrl(request.url())) {
+                try {
+                    result = ytDlpService.execute(request, maxFileBytes);
+                } catch (DownloadException ytDlpErr) {
+                    if (timedOut.get() || ytDlpErr instanceof DownloadInterruptedException) {
+                        throw ytDlpErr;
+                    }
+                    log.warn("yt-dlp failed, attempting Cobalt: correlationId={} error={}",
+                            request.correlationId(), ytDlpErr.getMessage());
+                    result = cobaltService.execute(request, maxFileBytes);
+                }
             } else {
                 try {
                     result = cobaltService.execute(request, maxFileBytes);
@@ -316,6 +345,9 @@ public class DownloadOrchestrator implements DisposableBean {
 
             for (int i = 0; i < files.size(); i++) {
                 Path fileToUpload = files.get(i);
+                if (fileSize(fileToUpload) == 0) {
+                    throw new DownloadException("Downloaded file is empty: " + fileToUpload.getFileName());
+                }
                 boolean image = ffmpegService.isImage(fileToUpload);
                 boolean audio = ffmpegService.isAudio(fileToUpload);
 

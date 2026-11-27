@@ -100,6 +100,27 @@ class DirectMediaDownloadServiceTest {
     }
 
     @Test
+    void rejectsAndDeletesEmptyMediaResponses() {
+        server.createContext("/empty.mp4", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "video/mp4");
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+
+        assertThatThrownBy(() -> service.downloadToFile(
+                "http://127.0.0.1:" + port + "/empty.mp4",
+                tmp,
+                "corr-empty",
+                10000,
+                null,
+                false))
+                .isInstanceOf(DownloadException.class)
+                .hasMessageContaining("contained no bytes");
+
+        assertThat(tmp.resolve("empty.mp4")).doesNotExist();
+    }
+
+    @Test
     void followsValidRedirectsSuccessfully() {
         server.createContext("/redirect", exchange -> {
             exchange.getResponseHeaders().set("Location", "/media.jpg");

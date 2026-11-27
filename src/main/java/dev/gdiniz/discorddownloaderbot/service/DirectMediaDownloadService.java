@@ -207,6 +207,18 @@ public class DirectMediaDownloadService {
                 throw new DownloadException("Failed writing downloaded stream to disk", e);
             }
 
+            if (written == 0) {
+                try {
+                    Files.deleteIfExists(targetFile);
+                } catch (IOException e) {
+                    log.warn("Could not delete empty media file: correlationId={} file={}", correlationId, targetFile, e);
+                }
+                log.warn("Direct media response was empty: correlationId={} host={} status={} contentType={} contentLength={}",
+                        correlationId, currentUri.getHost(), response.statusCode(), contentType,
+                        contentLengthHeader.isPresent() ? contentLengthHeader.getAsLong() : "unknown");
+                throw new DownloadException("Direct media response contained no bytes");
+            }
+
             return targetFile;
         } catch (Exception e) {
             closeQuietly(response);
