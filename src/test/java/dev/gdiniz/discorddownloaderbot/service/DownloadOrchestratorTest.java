@@ -112,33 +112,33 @@ class DownloadOrchestratorTest {
     }
 
     @Test
-    void youtubeUsesYtDlpBeforeCobalt() throws Exception {
+    void youtubeUsesCobaltWhenItsDownloadWorks() throws Exception {
         var file = downloaded("corr-ytdlp", "short.mp4", 2048);
         when(ytDlp.supportsUrl("https://youtube.com/shorts/abc")).thenReturn(true);
-        when(ytDlp.execute(any(), anyLong())).thenReturn(new DownloadResult(file, "short", 2048, "mp4"));
+        when(cobalt.execute(any(), anyLong())).thenReturn(new DownloadResult(file, "short", 2048, "mp4"));
         when(s3.upload(any(), eq("guild-1"), eq("corr-ytdlp"), anyInt())).thenReturn("guild-1/corr-ytdlp.mp4");
 
         orchestrator.process(interaction("corr-ytdlp", "https://youtube.com/shorts/abc"));
 
-        verify(ytDlp).execute(any(), anyLong());
-        verifyNoInteractions(cobalt);
+        verify(cobalt).execute(any(), anyLong());
+        verify(ytDlp, never()).execute(any(), anyLong());
         assertThat(sentResponses().getLast().attachments()).singleElement()
                 .extracting(GatewayResponse.Attachment::name).isEqualTo("short.mp4");
     }
 
     @Test
-    void fallsBackToCobaltWhenYtDlpFails() throws Exception {
+    void fallsBackToYtDlpWhenCobaltFails() throws Exception {
         var file = downloaded("corr-ytdlp-fallback", "short.mp4", 2048);
         when(ytDlp.supportsUrl("https://youtube.com/shorts/abc")).thenReturn(true);
-        when(ytDlp.execute(any(), anyLong())).thenThrow(new DownloadException("yt-dlp unavailable"));
-        when(cobalt.execute(any(), anyLong())).thenReturn(new DownloadResult(file, "short", 2048, "mp4"));
+        when(cobalt.execute(any(), anyLong())).thenThrow(new DownloadException("Cobalt tunnel returned no bytes"));
+        when(ytDlp.execute(any(), anyLong())).thenReturn(new DownloadResult(file, "short", 2048, "mp4"));
         when(s3.upload(any(), eq("guild-1"), eq("corr-ytdlp-fallback"), anyInt()))
                 .thenReturn("guild-1/corr-ytdlp-fallback.mp4");
 
         orchestrator.process(interaction("corr-ytdlp-fallback", "https://youtube.com/shorts/abc"));
 
-        verify(ytDlp).execute(any(), anyLong());
         verify(cobalt).execute(any(), anyLong());
+        verify(ytDlp).execute(any(), anyLong());
         assertThat(savedStatuses).last().isEqualTo(DownloadStatus.DONE);
     }
 

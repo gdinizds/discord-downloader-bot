@@ -296,14 +296,22 @@ public class DownloadOrchestrator implements DisposableBean {
                 }
             } else if (ytDlpService != null && ytDlpService.supportsUrl(request.url())) {
                 try {
-                    result = ytDlpService.execute(request, maxFileBytes);
-                } catch (DownloadException ytDlpErr) {
-                    if (timedOut.get() || ytDlpErr instanceof DownloadInterruptedException) {
+                    result = cobaltService.execute(request, maxFileBytes);
+                } catch (DownloadException cobaltErr) {
+                    if (timedOut.get() || cobaltErr instanceof DownloadInterruptedException) {
+                        throw cobaltErr;
+                    }
+                    log.warn("Cobalt failed for YouTube, falling back to yt-dlp: correlationId={} error={}",
+                            request.correlationId(), cobaltErr.getMessage());
+                    try {
+                        result = ytDlpService.execute(request, maxFileBytes);
+                    } catch (DownloadException ytDlpErr) {
+                        if (timedOut.get() || ytDlpErr instanceof DownloadInterruptedException) {
+                            throw ytDlpErr;
+                        }
+                        log.error("Cobalt and yt-dlp both failed: correlationId={}", request.correlationId());
                         throw ytDlpErr;
                     }
-                    log.warn("yt-dlp failed, attempting Cobalt: correlationId={} error={}",
-                            request.correlationId(), ytDlpErr.getMessage());
-                    result = cobaltService.execute(request, maxFileBytes);
                 }
             } else {
                 try {
