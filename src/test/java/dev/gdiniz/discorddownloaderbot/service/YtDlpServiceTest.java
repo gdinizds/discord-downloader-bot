@@ -1,7 +1,10 @@
 package dev.gdiniz.discorddownloaderbot.service;
 
 import dev.gdiniz.discorddownloaderbot.testsupport.FakeTools;
+import dev.gdiniz.discorddownloaderbot.dto.ContentUnavailableException;
+import dev.gdiniz.discorddownloaderbot.dto.DownloadException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadRequest;
+import dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -18,22 +21,68 @@ class YtDlpServiceTest {
     Path tmp;
 
     @Test
-    void recognizesYoutubeAndShortUrlHosts() {
+    void acceptsAnyHttpUrlAsFallback() {
         var service = new YtDlpService(FakeTools.properties(tmp, tmp.resolve("downloads"), 10),
                 "/usr/bin/yt-dlp", "/missing/cookies.txt", "http://127.0.0.1:4416", "");
 
         assertThat(service.supportsUrl("https://youtube.com/shorts/abc")).isTrue();
-        assertThat(service.supportsUrl("https://music.youtube.com/watch?v=abc")).isTrue();
-        assertThat(service.supportsUrl("https://youtu.be/abc")).isTrue();
-        assertThat(service.supportsUrl("https://example.com/video.mp4")).isFalse();
+        assertThat(service.supportsUrl("https://www.instagram.com/reel/abc/")).isTrue();
+        assertThat(service.supportsUrl("https://vimeo.com/123")).isTrue();
+        assertThat(service.supportsUrl("http://example.com/video")).isTrue();
+        assertThat(service.supportsUrl("ftp://example.com/video.mp4")).isFalse();
+        assertThat(service.supportsUrl("not a url")).isFalse();
     }
 
     @Test
-    void formatSelectorUsesRequestedHeightAndDefaultsTo1080() {
-        assertThat(YtDlpService.formatSelector("720p"))
-                .isEqualTo("bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/best[height<=720]");
-        assertThat(YtDlpService.formatSelector("original"))
-                .isEqualTo("bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]/best[height<=1080]");
+    void recognizesInstagramUrls() {
+        assertThat(YtDlpService.isInstagramUrl("https://www.instagram.com/reel/abc/")).isTrue();
+        assertThat(YtDlpService.isInstagramUrl("https://instagram.com/p/abc/")).isTrue();
+        assertThat(YtDlpService.isInstagramUrl("https://notinstagram.com/p/abc/")).isFalse();
+    }
+
+    @Test
+    void commandSortsByResolutionAndSkipsTheGenericExtractor() {
+        var service = new YtDlpService(FakeTools.properties(tmp, tmp.resolve("downloads"), 10),
+                "/usr/bin/yt-dlp", "/missing/cookies.txt", "http://127.0.0.1:4416", "");
+        var request = new DownloadRequest("corr-ig", "guild-1", "channel-1", "user-1",
+                "token-1", null, "https://www.instagram.com/reel/abc/", "720p");
+
+        var command = service.buildCommand(request, 10_000_000L, tmp, null);
+
+        assertThat(command).containsSequence("--use-extractors", "default,-generic");
+        assertThat(command).containsSequence("--format", "bv*+ba/b");
+        assertThat(command).containsSequence("--format-sort", "res:720,vcodec:h264,acodec:aac,ext:mp4:m4a");
+    }
+
+    @Test
+    void formatSortUsesRequestedResolutionAndDefaultsTo1080() {
+        assertThat(YtDlpService.formatSort("720p")).startsWith("res:720,");
+        assertThat(YtDlpService.formatSort("original")).startsWith("res:1080,");
+        assertThat(YtDlpService.formatSort(null)).startsWith("res:1080,");
+    }
+
+    @Test
+    void classifiesYtDlpErrors() {
+        assertThat(YtDlpService.classifyFailure(1, "ERROR: [Instagram] abc: There is no video in this post"))
+                .isInstanceOf(ContentUnavailableException.class);
+        assertThat(YtDlpService.classifyFailure(1, "ERROR: Unsupported URL: https://example.com/page"))
+                .isInstanceOf(ContentUnavailableException.class);
+        assertThat(YtDlpService.classifyFailure(1, "ERROR: No suitable extractor found for URL https://example.com/"))
+                .isInstanceOf(ContentUnavailableException.class);
+        assertThat(YtDlpService.classifyFailure(1,
+                "ERROR: [Instagram] abc: Video info extraction failed: HTTP Error 401: Unauthorized"))
+                .isInstanceOf(SourceBlockedException.class);
+        assertThat(YtDlpService.classifyFailure(1, "ERROR: something odd"))
+                .isExactlyInstanceOf(DownloadException.class)
+                .hasMessageContaining("something odd");
+    }
+
+    @Test
+    void picksTheLastErrorLineFromOutput() {
+        assertThat(YtDlpService.lastErrorLine("[info] a\nERROR: first\n[debug] b\nERROR: last\n[x] tail"))
+                .isEqualTo("ERROR: last");
+        assertThat(YtDlpService.lastErrorLine("only\nlines")).isEqualTo("lines");
+        assertThat(YtDlpService.lastErrorLine(null)).isEmpty();
     }
 
     @Test

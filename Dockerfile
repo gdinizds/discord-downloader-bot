@@ -31,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=yt-dlp-runtime /usr/local/bin/node /usr/local/bin/node
 RUN python3 -m venv /opt/yt-dlp \
     && /opt/yt-dlp/bin/pip install --no-cache-dir \
-        yt-dlp==2026.11.23 \
+        "yt-dlp[curl-cffi]==2026.11.23" \
         yt-dlp-ejs==0.8.0 \
         bgutil-ytdlp-pot-provider==2.0.2
 

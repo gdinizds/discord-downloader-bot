@@ -294,47 +294,8 @@ public class DownloadOrchestrator implements DisposableBean {
                             request.correlationId(), directErr.getMessage());
                     result = cobaltService.execute(request, maxFileBytes);
                 }
-            } else if (ytDlpService != null && ytDlpService.supportsUrl(request.url())) {
-                try {
-                    result = cobaltService.execute(request, maxFileBytes);
-                } catch (DownloadException cobaltErr) {
-                    if (timedOut.get() || cobaltErr instanceof DownloadInterruptedException) {
-                        throw cobaltErr;
-                    }
-                    log.warn("Cobalt failed for YouTube, falling back to yt-dlp: correlationId={} error={}",
-                            request.correlationId(), cobaltErr.getMessage());
-                    try {
-                        result = ytDlpService.execute(request, maxFileBytes);
-                    } catch (DownloadException ytDlpErr) {
-                        if (timedOut.get() || ytDlpErr instanceof DownloadInterruptedException) {
-                            throw ytDlpErr;
-                        }
-                        log.error("Cobalt and yt-dlp both failed: correlationId={}", request.correlationId());
-                        throw ytDlpErr;
-                    }
-                }
             } else {
-                try {
-                    result = cobaltService.execute(request, maxFileBytes);
-                } catch (DownloadException cobaltErr) {
-                    if (timedOut.get()
-                            || cobaltErr instanceof DownloadInterruptedException
-                            || cobaltErr instanceof SourceBlockedException
-                            || cobaltErr instanceof ContentUnavailableException) {
-                        throw cobaltErr;
-                    }
-                    log.info("Cobalt failed, attempting direct download fallback: correlationId={} error={}",
-                            request.correlationId(), cobaltErr.getMessage());
-                    try {
-                        result = directDownloadService.download(request, maxFileBytes);
-                    } catch (Exception directErr) {
-                        log.error("All downloaders failed: correlationId={}", request.correlationId());
-                        throw cobaltErr;
-                    }
-                    if (result == null) {
-                        throw cobaltErr;
-                    }
-                }
+                result = downloadWithFallbacks(request, maxFileBytes, timedOut);
             }
 
             List<Path> files = (result.allFiles() != null && !result.allFiles().isEmpty())
@@ -511,6 +472,116 @@ public class DownloadOrchestrator implements DisposableBean {
             return "%s_%d%s".formatted(base, index + 1, ext);
         }
         return base + ext;
+    }
+
+    /**
+     * Cobalt first (fast, no local processing), then yt-dlp (thousands of sites), then a plain
+     * HTTP download for links that point straight at a media file. When everything fails the
+     * most specific error wins, so the user hears "private/removed" or "blocked" instead of
+     * an exit code.
+     */
+    private DownloadResult downloadWithFallbacks(DownloadRequest request, long maxFileBytes, AtomicBoolean timedOut) {
+        List<DownloadException> failures = new ArrayList<>();
+        DownloadResult result = null;
+        try {
+            result = cobaltService.execute(request, maxFileBytes);
+        } catch (DownloadException cobaltErr) {
+            rethrowIfAborted(cobaltErr, timedOut);
+            failures.add(cobaltErr);
+            log.info("Cobalt failed: correlationId={} error={}", request.correlationId(), cobaltErr.getMessage());
+        }
+
+        if (result != null && isVideoOnlyInstagramUrl(request.url()) && isImageOnly(result)) {
+            // When Instagram refuses Cobalt's API calls it falls back to the embed page,
+            // which only exposes the cover image of a reel. Try yt-dlp for the real video.
+            log.warn("Cobalt returned only an image for an Instagram reel, trying yt-dlp: correlationId={}",
+                    request.correlationId());
+            DownloadResult video = tryYtDlp(request, maxFileBytes, timedOut, failures);
+            return video != null ? video : result;
+        }
+        if (result != null) {
+            return result;
+        }
+
+        result = tryYtDlp(request, maxFileBytes, timedOut, failures);
+        if (result != null) {
+            return result;
+        }
+
+        try {
+            log.info("Attempting direct download fallback: correlationId={}", request.correlationId());
+            result = directDownloadService.download(request, maxFileBytes);
+            if (result != null) {
+                return result;
+            }
+        } catch (DownloadException directErr) {
+            rethrowIfAborted(directErr, timedOut);
+            failures.add(directErr);
+        } catch (Exception directErr) {
+            failures.add(new DownloadException(String.valueOf(directErr.getMessage()), directErr));
+        }
+
+        log.error("All downloaders failed: correlationId={} errors={}", request.correlationId(),
+                failures.stream().map(Throwable::getMessage).toList());
+        throw mostSpecific(failures);
+    }
+
+    private DownloadResult tryYtDlp(DownloadRequest request, long maxFileBytes, AtomicBoolean timedOut,
+                                    List<DownloadException> failures) {
+        if (ytDlpService == null || !ytDlpService.supportsUrl(request.url())) {
+            return null;
+        }
+        try {
+            return ytDlpService.execute(request, maxFileBytes);
+        } catch (DownloadException ytDlpErr) {
+            rethrowIfAborted(ytDlpErr, timedOut);
+            failures.add(ytDlpErr);
+            log.info("yt-dlp failed: correlationId={} error={}", request.correlationId(), ytDlpErr.getMessage());
+            return null;
+        }
+    }
+
+    private static void rethrowIfAborted(DownloadException e, AtomicBoolean timedOut) {
+        if (timedOut.get() || e instanceof DownloadInterruptedException) {
+            throw e;
+        }
+        String message = e.getMessage();
+        if (message != null && message.toLowerCase(java.util.Locale.ROOT).contains("maximum limit")) {
+            throw e; // too large: the other downloaders would fetch the same file
+        }
+    }
+
+    private static DownloadException mostSpecific(List<DownloadException> failures) {
+        if (failures.isEmpty()) {
+            return new DownloadException("No downloader could handle this link");
+        }
+        return failures.stream().filter(ContentUnavailableException.class::isInstance).findFirst()
+                .or(() -> failures.stream().filter(SourceBlockedException.class::isInstance).findFirst())
+                .orElse(failures.getFirst());
+    }
+
+    private static final Set<String> IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "webp", "heic", "avif", "gif");
+
+    /** Reel/TV links are always videos on Instagram; /p/ links may legitimately be photos. */
+    static boolean isVideoOnlyInstagramUrl(String url) {
+        if (!YtDlpService.isInstagramUrl(url)) return false;
+        try {
+            String path = URI.create(url).getPath();
+            return path != null && (path.startsWith("/reel/") || path.startsWith("/reels/") || path.startsWith("/tv/"));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isImageOnly(DownloadResult result) {
+        List<Path> files = (result.allFiles() != null && !result.allFiles().isEmpty())
+                ? result.allFiles()
+                : List.of(result.filePath());
+        return files.stream().allMatch(file -> {
+            String name = file.getFileName().toString();
+            int dot = name.lastIndexOf('.');
+            return dot >= 0 && IMAGE_EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+        });
     }
 
     private static String sanitizeFileName(String title, String fallback) {

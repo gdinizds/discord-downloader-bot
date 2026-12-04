@@ -119,6 +119,9 @@ resilience4j:
         permittedNumberOfCallsInHalfOpenState: 3
         ignoreExceptions:
           - dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException
+          # Fallback for every link: unsupported/private/blocked content is expected, not a yt-dlp outage.
+          - dev.gdiniz.discorddownloaderbot.dto.ContentUnavailableException
+          - dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException
           - io.github.resilience4j.bulkhead.BulkheadFullException
       ffmpeg:
         slidingWindowSize: 10

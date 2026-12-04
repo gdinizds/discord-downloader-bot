@@ -1,10 +1,12 @@
 package dev.gdiniz.discorddownloaderbot.service;
 
 import dev.gdiniz.discorddownloaderbot.config.DownloaderProperties;
+import dev.gdiniz.discorddownloaderbot.dto.ContentUnavailableException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadRequest;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadResult;
+import dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException;
 import dev.gdiniz.discorddownloaderbot.util.ProcessRunner;
 import io.github.resilience4j.bulkhead.annotation.Bulkhead;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
@@ -31,7 +33,45 @@ import java.util.concurrent.TimeoutException;
 public class YtDlpService {
 
     private static final Logger log = LoggerFactory.getLogger(YtDlpService.class);
-    private static final Set<String> YOUTUBE_HOSTS = Set.of("youtube.com", "youtu.be");
+    private static final String INSTAGRAM_HOST = "instagram.com";
+    /** Best video+audio, or the best single file; the quality limit is applied by {@link #formatSort}. */
+    static final String FORMAT = "bv*+ba/b";
+    /**
+     * Known-site extractors only: the generic extractor would scrape arbitrary pages and follow
+     * whatever URLs they embed, bypassing the URL policy. Direct media links go through
+     * DirectMediaDownloadService instead.
+     */
+    static final String EXTRACTORS = "default,-generic";
+
+    private static final List<String> UNAVAILABLE_MARKERS = List.of(
+            "unsupported url",
+            "no suitable extractor",
+            "no video",
+            "no media",
+            "video unavailable",
+            "this video is unavailable",
+            "is not available",
+            "has been removed",
+            "private video",
+            "this post is private",
+            "content is not available",
+            "does not exist",
+            "http error 404",
+            "http error 410"
+    );
+    private static final List<String> BLOCKED_MARKERS = List.of(
+            "http error 401",
+            "http error 403",
+            "http error 429",
+            "rate-limit",
+            "rate limit",
+            "login required",
+            "requires login",
+            "log in",
+            "sign in to confirm",
+            "use --cookies",
+            "cookies"
+    );
     private static final Set<String> MEDIA_EXTENSIONS = Set.of("mp4", "m4v", "mkv", "webm", "mov", "avi", "mp3", "m4a", "opus");
 
     private final DownloaderProperties properties;
@@ -52,15 +92,28 @@ public class YtDlpService {
         this.proxyUrl = proxyUrl;
     }
 
+    /** yt-dlp is the fallback for every http(s) link; its own extractors decide what they can handle. */
     public boolean supportsUrl(String url) {
         try {
-            String host = URI.create(url).getHost();
-            if (host == null) return false;
-            host = host.toLowerCase(Locale.ROOT);
-            return YOUTUBE_HOSTS.contains(host) || host.endsWith(".youtube.com");
+            URI uri = URI.create(url);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            return (scheme.equals("http") || scheme.equals("https")) && uri.getHost() != null;
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    static boolean isInstagramUrl(String url) {
+        try {
+            String host = URI.create(url).getHost();
+            return host != null && isInstagramHost(host.toLowerCase(Locale.ROOT));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isInstagramHost(String host) {
+        return host.equals(INSTAGRAM_HOST) || host.endsWith("." + INSTAGRAM_HOST);
     }
 
     @CircuitBreaker(name = "ytDlp", fallbackMethod = "ytDlpFallback")
@@ -99,8 +152,10 @@ public class YtDlpService {
         }
 
         if (!processResult.succeeded()) {
-            log.warn("yt-dlp failed: correlationId={} exitCode={}", request.correlationId(), processResult.exitCode());
-            throw new DownloadException("yt-dlp exited with code " + processResult.exitCode());
+            String error = lastErrorLine(processResult.output());
+            log.warn("yt-dlp failed: correlationId={} exitCode={} error={}",
+                    request.correlationId(), processResult.exitCode(), error);
+            throw classifyFailure(processResult.exitCode(), error);
         }
 
         Path downloaded = findDownloadedFile(outputDir, writableCookies);
@@ -141,8 +196,12 @@ public class YtDlpService {
         command.add("node");
         command.add("--extractor-args");
         command.add("youtubepot-bgutilhttp:base_url=" + providerUrl);
+        command.add("--use-extractors");
+        command.add(EXTRACTORS);
         command.add("--format");
-        command.add(formatSelector(request.qualidade()));
+        command.add(FORMAT);
+        command.add("--format-sort");
+        command.add(formatSort(request.qualidade()));
         command.add("--merge-output-format");
         command.add("mp4");
         command.add("--max-filesize");
@@ -163,7 +222,12 @@ public class YtDlpService {
         return command;
     }
 
-    static String formatSelector(String quality) {
+    /**
+     * Prefers the highest resolution up to the requested one, then Discord-friendly codecs.
+     * {@code res} is the smaller dimension, so vertical videos (Shorts, Reels, TikTok) are
+     * limited correctly; formats without size metadata are still eligible.
+     */
+    static String formatSort(String quality) {
         int height = switch (quality == null ? "" : quality.strip().toLowerCase(Locale.ROOT)) {
             case "4320", "4320p" -> 4320;
             case "2160", "2160p" -> 2160;
@@ -175,8 +239,28 @@ public class YtDlpService {
             case "144", "144p" -> 144;
             default -> 1080;
         };
-        return "bv*[ext=mp4][height<=" + height + "]+ba[ext=m4a]/b[ext=mp4][height<="
-                + height + "]/best[height<=" + height + "]";
+        return "res:" + height + ",vcodec:h264,acodec:aac,ext:mp4:m4a";
+    }
+
+    static String lastErrorLine(String output) {
+        if (output == null || output.isBlank()) return "";
+        String[] lines = output.split("\\R");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            if (lines[i].startsWith("ERROR:")) return lines[i].strip();
+        }
+        return lines[lines.length - 1].strip();
+    }
+
+    static DownloadException classifyFailure(int exitCode, String error) {
+        String message = "yt-dlp exited with code " + exitCode + (error.isBlank() ? "" : ": " + error);
+        String lower = error.toLowerCase(Locale.ROOT);
+        if (UNAVAILABLE_MARKERS.stream().anyMatch(lower::contains)) {
+            return new ContentUnavailableException(message);
+        }
+        if (BLOCKED_MARKERS.stream().anyMatch(lower::contains)) {
+            return new SourceBlockedException(message);
+        }
+        return new DownloadException(message);
     }
 
     private static String maxFileSize(long bytes) {

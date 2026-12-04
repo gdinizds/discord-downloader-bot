@@ -143,6 +143,130 @@ class DownloadOrchestratorTest {
     }
 
     @Test
+    void instagramFallsBackToYtDlpWhenCobaltFindsNothing() throws Exception {
+        String url = "https://www.instagram.com/reel/abc/";
+        var file = downloaded("corr-ig-empty", "reel.mp4", 2048);
+        when(ytDlp.supportsUrl(url)).thenReturn(true);
+        when(cobalt.execute(any(), anyLong()))
+                .thenThrow(new ContentUnavailableException("Cobalt content unavailable (error.api.fetch.empty)"));
+        when(ytDlp.execute(any(), anyLong())).thenReturn(new DownloadResult(file, "reel", 2048, "mp4"));
+        when(s3.upload(any(), eq("guild-1"), eq("corr-ig-empty"), anyInt())).thenReturn("guild-1/corr-ig-empty.mp4");
+
+        orchestrator.process(interaction("corr-ig-empty", url));
+
+        verify(ytDlp).execute(any(), anyLong());
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.DONE);
+    }
+
+    @Test
+    void keepsCobaltUnavailableMessageWhenYtDlpAlsoFails() {
+        String url = "https://www.instagram.com/p/abc/";
+        when(ytDlp.supportsUrl(url)).thenReturn(true);
+        when(cobalt.execute(any(), anyLong()))
+                .thenThrow(new ContentUnavailableException("Cobalt content unavailable (error.api.fetch.empty)"));
+        when(ytDlp.execute(any(), anyLong())).thenThrow(new DownloadException("yt-dlp exited with code 1"));
+
+        orchestrator.process(interaction("corr-ig-gone", url));
+
+        assertThat(sentResponses().getLast().content()).isEqualTo(DownloadOrchestrator.MSG_UNAVAILABLE);
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.FAILED);
+    }
+
+    @Test
+    void instagramReelReturnedAsImageIsRetriedWithYtDlp() throws Exception {
+        String url = "https://www.instagram.com/reel/abc/?igsh=x";
+        var cover = downloaded("corr-ig-cover", "instagram_abc.jpg", 1024);
+        var video = downloaded("corr-ig-cover", "reel.mp4", 2048);
+        when(ytDlp.supportsUrl(url)).thenReturn(true);
+        when(cobalt.execute(any(), anyLong())).thenReturn(new DownloadResult(cover, "instagram_abc", 1024, "jpg"));
+        when(ytDlp.execute(any(), anyLong())).thenReturn(new DownloadResult(video, "reel", 2048, "mp4"));
+        when(s3.upload(any(), eq("guild-1"), eq("corr-ig-cover"), anyInt())).thenReturn("guild-1/corr-ig-cover.mp4");
+
+        orchestrator.process(interaction("corr-ig-cover", url));
+
+        verify(ytDlp).execute(any(), anyLong());
+        assertThat(sentResponses().getLast().attachments()).singleElement()
+                .extracting(GatewayResponse.Attachment::name).isEqualTo("reel.mp4");
+    }
+
+    @Test
+    void instagramReelKeepsCobaltImageWhenYtDlpFails() throws Exception {
+        String url = "https://www.instagram.com/reel/abc/";
+        var cover = downloaded("corr-ig-keep", "instagram_abc.jpg", 1024);
+        when(ytDlp.supportsUrl(url)).thenReturn(true);
+        when(cobalt.execute(any(), anyLong())).thenReturn(new DownloadResult(cover, "instagram_abc", 1024, "jpg"));
+        when(ytDlp.execute(any(), anyLong())).thenThrow(new DownloadException("yt-dlp exited with code 1"));
+        when(s3.upload(any(), eq("guild-1"), eq("corr-ig-keep"), anyInt())).thenReturn("guild-1/corr-ig-keep.jpg");
+
+        orchestrator.process(interaction("corr-ig-keep", url));
+
+        assertThat(sentResponses().getLast().attachments()).singleElement()
+                .extracting(GatewayResponse.Attachment::name).isEqualTo("instagram_abc.jpg");
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.DONE);
+    }
+
+    @Test
+    void instagramPhotoPostIsNotRetriedWithYtDlp() throws Exception {
+        String url = "https://www.instagram.com/p/abc/";
+        var photo = downloaded("corr-ig-photo", "instagram_abc.jpg", 1024);
+        when(ytDlp.supportsUrl(url)).thenReturn(true);
+        when(cobalt.execute(any(), anyLong())).thenReturn(new DownloadResult(photo, "instagram_abc", 1024, "jpg"));
+        when(s3.upload(any(), eq("guild-1"), eq("corr-ig-photo"), anyInt())).thenReturn("guild-1/corr-ig-photo.jpg");
+
+        orchestrator.process(interaction("corr-ig-photo", url));
+
+        verify(ytDlp, never()).execute(any(), anyLong());
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.DONE);
+    }
+
+    @Test
+    void anySiteFallsBackToYtDlpWhenCobaltFails() throws Exception {
+        String url = "https://vimeo.com/123";
+        var file = downloaded("corr-any", "clip.mp4", 2048);
+        when(ytDlp.supportsUrl(url)).thenReturn(true);
+        when(cobalt.execute(any(), anyLong())).thenThrow(new ContentUnavailableException("error.api.link.unsupported"));
+        when(ytDlp.execute(any(), anyLong())).thenReturn(new DownloadResult(file, "clip", 2048, "mp4"));
+        when(s3.upload(any(), eq("guild-1"), eq("corr-any"), anyInt())).thenReturn("guild-1/corr-any.mp4");
+
+        orchestrator.process(interaction("corr-any", url));
+
+        verify(ytDlp).execute(any(), anyLong());
+        verify(directDownload, never()).download(any(), anyLong());
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.DONE);
+    }
+
+    @Test
+    void directDownloadIsTheLastResortAfterYtDlp() throws Exception {
+        String url = "https://custom-site.com/file";
+        var file = downloaded("corr-last", "file.mp4", 2048);
+        when(ytDlp.supportsUrl(url)).thenReturn(true);
+        when(cobalt.execute(any(), anyLong())).thenThrow(new DownloadException("Cobalt error (error.api.fetch.fail)"));
+        when(ytDlp.execute(any(), anyLong())).thenThrow(new DownloadException("yt-dlp exited with code 1"));
+        when(directDownload.download(any(), anyLong())).thenReturn(new DownloadResult(file, "file", 2048, "mp4"));
+        when(s3.upload(any(), eq("guild-1"), eq("corr-last"), anyInt())).thenReturn("guild-1/corr-last.mp4");
+
+        orchestrator.process(interaction("corr-last", url));
+
+        verify(ytDlp).execute(any(), anyLong());
+        verify(directDownload).download(any(), anyLong());
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.DONE);
+    }
+
+    @Test
+    void tooLargeFromCobaltDoesNotTryOtherDownloaders() {
+        String url = "https://youtube.com/watch?v=huge";
+        when(ytDlp.supportsUrl(url)).thenReturn(true);
+        when(cobalt.execute(any(), anyLong()))
+                .thenThrow(new DownloadException("Direct download stream exceeded maximum limit"));
+
+        orchestrator.process(interaction("corr-huge", url));
+
+        verify(ytDlp, never()).execute(any(), anyLong());
+        verify(directDownload, never()).download(any(), anyLong());
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.FAILED);
+    }
+
+    @Test
     void directMediaUrlTakesFastPath() throws Exception {
         var image = downloaded("corr-fast", "image.png", 5000);
         when(directDownload.isDirectMediaUrl("https://example.com/image.png")).thenReturn(true);
