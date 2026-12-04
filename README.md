@@ -247,9 +247,25 @@ A comunicação com o broker de mensageria utiliza configurações de resiliênc
 | Ferramenta / Serviço | Especialidade | Mecanismo & Otimizações | Resiliência & Concorrência |
 |---|---|---|---|
 | **`CobaltService`** | Motor principal de extração: YouTube, TikTok, Twitter/X, Instagram, Reddit, Facebook, etc. | - Comunicação HTTP (`POST /`) com instância interna do `imputnet/cobalt`<br>- Mapeamento de qualidade (`original` → `max`, `1080p`, `720p`, `480p`, `360p`)<br>- Suporte a respostas `tunnel`, `redirect` e `picker` (até 10 itens)<br>- Streaming delegado ao `DirectMediaDownloadService` com permissão restrita apenas ao host interno do Cobalt | **CircuitBreaker** (30s) + **Bulkhead** (15 chamadas) + **Retry** (2x com backoff exp). Interrupção imediata em `SourceBlockedException` e `ContentUnavailableException` sem retentativas fúteis |
+| **`YtDlpService`** | Fallback universal: qualquer link http(s) que o Cobalt não conseguir baixar (milhares de sites) | - Ordem: Cobalt → yt-dlp → download HTTP direto<br>- `--format-sort res:<qualidade>` (funciona com vídeos verticais) e preferência por H.264/AAC<br>- Extrator `generic` desligado (anti-SSRF); `curl_cffi` para sites que exigem impersonation<br>- Reels do Instagram que o Cobalt devolve só como capa `.jpg` são refeitos via yt-dlp<br>- Erros classificados em `ContentUnavailableException` / `SourceBlockedException` | **CircuitBreaker** ignora conteúdo indisponível/bloqueado (esperado num fallback) + **Bulkhead** |
 | **`DirectMediaDownloadService`** | Fast-path para links diretos de mídia e fallback final para URLs simples (`.mp4`, `.mp3`, `.png`, `.jpg`, `.webp`, `.gif`, etc.) | - Fast-Path acionado diretamente antes de invocar subprocessos CLI<br>- Streaming HTTP nativo com `java.net.http.HttpClient` e `Redirect.NEVER`<br>- **Buffer de I/O de alta velocidade de 64 KB** (`65536 bytes`)<br>- Acompanhamento manual de até 5 saltos de redirect com re-inspeção DNS/anti-SSRF a cada salto (`UrlPolicy`)<br>- Validação antecipada de `Content-Length` e contagem atômica de bytes | Timeout configurável por job, proteção anti-SSRF e execução em Virtual Threads sem dependência de processos externos |
 | **`FfmpegService`** | Transcodificação, compressão inteligente e detecção de mídia | - Transcodificação para H.264 / AAC com preset `veryfast`<br>- Detecção precisa de imagens estáticas e faixas puras de áudio para evitar transcodificação indevida de CPU<br>- Cálculo matemático de taxa de bits alvo (`targetVideoBitrate`) para caber na quota do servidor (`encodeToSize`) | **CircuitBreaker** (30s) + **Bulkhead** (8 chamadas simultâneas de CPU) |
 | **`S3UploadService`** | Armazenamento de alta performance e disponibilidade | - Upload via AWS SDK v2 para Garage S3 / AWS S3<br>- Chaves estruturadas por Guild e Correlation ID<br>- URLs públicas geradas para entrega no Discord | **CircuitBreaker** (60s) + **Retry** (3x com backoff exponencial) |
+
+### 🍪 Renovação de cookies (Instagram, X, YouTube...)
+
+Instagram e outros sites expiram a sessão de tempos em tempos; o sintoma é `error.api.fetch.empty`
+no Cobalt ou reels chegando como `.jpg`. Para renovar:
+
+1. Num navegador logado na conta (de preferência uma conta secundária), exporte os cookies no formato
+   Netscape com a extensão **Get cookies.txt LOCALLY**. Pode exportar só o site que expirou.
+2. Rode `KUBECTL="ssh <servidor> snap run k8s kubectl" scripts/update-cookies.sh cookies.txt`
+   (use `DRY_RUN=1` para conferir antes). O script mescla com os domínios atuais do secret
+   `ytdlp-cookies`, gera o `cobalt-cookies` (JSON) e reinicia o Cobalt.
+3. Não clique em "Sair" nessa sessão: logout invalida o `sessionid` exportado.
+
+O Cobalt grava os cookies rotacionados pelo Instagram numa cópia gravável (initContainer + `emptyDir`),
+o que prolonga a validade da sessão enquanto o pod estiver de pé.
 
 ---
 
