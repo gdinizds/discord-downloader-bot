@@ -252,20 +252,32 @@ A comunicação com o broker de mensageria utiliza configurações de resiliênc
 | **`FfmpegService`** | Transcodificação, compressão inteligente e detecção de mídia | - Transcodificação para H.264 / AAC com preset `veryfast`<br>- Detecção precisa de imagens estáticas e faixas puras de áudio para evitar transcodificação indevida de CPU<br>- Cálculo matemático de taxa de bits alvo (`targetVideoBitrate`) para caber na quota do servidor (`encodeToSize`) | **CircuitBreaker** (30s) + **Bulkhead** (8 chamadas simultâneas de CPU) |
 | **`S3UploadService`** | Armazenamento de alta performance e disponibilidade | - Upload via AWS SDK v2 para Garage S3 / AWS S3<br>- Chaves estruturadas por Guild e Correlation ID<br>- URLs públicas geradas para entrega no Discord | **CircuitBreaker** (60s) + **Retry** (3x com backoff exponencial) |
 
-### 🍪 Renovação de cookies (Instagram, X, YouTube...)
+### 🍪 Cookies (Instagram, TikTok, YouTube, X...)
 
-Instagram e outros sites expiram a sessão de tempos em tempos; o sintoma é `error.api.fetch.empty`
-no Cobalt ou reels chegando como `.jpg`. Para renovar:
+Os cookies de uma **conta secundária** ficam só no **Vault** (KV v2, versionado) em
+`secret/discord-downloader-bot/cookies`, nunca no git nem em Secrets do Kubernetes:
 
-1. Num navegador logado na conta (de preferência uma conta secundária), exporte os cookies no formato
-   Netscape com a extensão **Get cookies.txt LOCALLY**. Pode exportar só o site que expirou.
+| Campo | Quem usa | Como chega |
+|---|---|---|
+| `cookies_txt` (Netscape) | yt-dlp no bot | Vault Agent sidecar → `/vault/secrets/cookies.txt` (re-renderiza em até ~5 min) |
+| `cobalt_json` | Cobalt ([fork `gdinizds/cobalt`](https://github.com/gdinizds/cobalt) com suporte a cookies do TikTok) | Vault Agent init → `/vault/secrets/cookies.json` (lido no start) |
+
+Cada pod autentica com a própria ServiceAccount (roles `discord-downloader-bot-role` e `cobalt-role`)
+e só tem `read` nesse caminho (policy `discord-downloader-bot-cookies`). Configuração única:
+`scripts/vault-cookies-setup.sh`.
+
+Sessões expiram de tempos em tempos (sintomas: `error.api.fetch.empty`, `content.post.age` no
+TikTok, reels chegando como `.jpg`). Para renovar:
+
+1. No navegador logado na conta secundária, exporte os cookies no formato Netscape com a extensão
+   **Get cookies.txt LOCALLY**. Pode exportar só o site que expirou.
 2. Rode `KUBECTL="ssh <servidor> snap run k8s kubectl" scripts/update-cookies.sh cookies.txt`
-   (use `DRY_RUN=1` para conferir antes). O script mescla com os domínios atuais do secret
-   `ytdlp-cookies`, gera o `cobalt-cookies` (JSON) e reinicia o Cobalt.
-3. Não clique em "Sair" nessa sessão: logout invalida o `sessionid` exportado.
+   (use `DRY_RUN=1` para conferir antes). O token do Vault é pedido no terminal. O script mescla
+   com os sites já guardados, grava uma nova versão no Vault e reinicia o Cobalt.
+3. Apague o arquivo exportado e não clique em "Sair" nessa sessão: logout invalida o `sessionid`.
 
-O Cobalt grava os cookies rotacionados pelo Instagram numa cópia gravável (initContainer + `emptyDir`),
-o que prolonga a validade da sessão enquanto o pod estiver de pé.
+Rollback: `vault kv rollback -mount=secret -version=<N> discord-downloader-bot/cookies`.
+O Cobalt grava os cookies rotacionados (Instagram/TikTok) numa cópia gravável em `emptyDir`.
 
 ---
 
