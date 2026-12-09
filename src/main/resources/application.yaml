@@ -89,6 +89,8 @@ downloader:
   ytdlp-cookie-jar-path: ${YTDLP_COOKIE_JAR_PATH:/tmp/yt-dlp-cookies/cookies.txt}
   ffmpeg-path: /usr/bin/ffmpeg
   ffmpeg-threads: ${FFMPEG_THREADS:2}
+  ffmpeg-encoder: ${FFMPEG_ENCODER:libx264}
+  ffmpeg-nvenc-cq: ${FFMPEG_NVENC_CQ:28}
   tmp-dir: /tmp/discord-downloads
   discord-max-file-bytes: 26214400
   processing-timeout-seconds: 240
