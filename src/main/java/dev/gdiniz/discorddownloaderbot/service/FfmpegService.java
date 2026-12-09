@@ -6,19 +6,25 @@ import dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException;
 import dev.gdiniz.discorddownloaderbot.util.ProcessRunner;
 import io.github.resilience4j.bulkhead.annotation.Bulkhead;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.opentelemetry.api.trace.Span;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 
 @Service
 public class FfmpegService {
@@ -38,6 +44,10 @@ public class FfmpegService {
     );
     private static final Set<String> DISCORD_AUDIO_CODECS = Set.of("aac", "mp3");
 
+    static final String LIBX264 = "libx264";
+    static final String NVENC = "h264_nvenc";
+    static final int DEFAULT_NVENC_CQ = 28;
+
     public record MediaInfo(String videoCodec, String audioCodec) {
         public boolean hasVideo() {
             return videoCodec != null;
@@ -49,9 +59,30 @@ public class FfmpegService {
     }
 
     private final DownloaderProperties properties;
+    private final MeterRegistry meterRegistry;
+    private final boolean nvencEnabled;
+    private final int nvencCq;
 
     public FfmpegService(DownloaderProperties properties) {
+        this(properties, new SimpleMeterRegistry(), LIBX264, DEFAULT_NVENC_CQ);
+    }
+
+    @Autowired
+    public FfmpegService(DownloaderProperties properties,
+                         MeterRegistry meterRegistry,
+                         @Value("${downloader.ffmpeg-encoder:libx264}") String encoder,
+                         @Value("${downloader.ffmpeg-nvenc-cq:28}") int nvencCq) {
         this.properties = properties;
+        this.meterRegistry = meterRegistry;
+        this.nvencCq = nvencCq >= 1 && nvencCq <= 51 ? nvencCq : DEFAULT_NVENC_CQ;
+        String normalized = encoder == null ? LIBX264 : encoder.strip().toLowerCase(Locale.ROOT);
+        if (!LIBX264.equals(normalized) && !NVENC.equals(normalized)) {
+            log.warn("Unknown ffmpeg encoder '{}', using {}", encoder, LIBX264);
+            normalized = LIBX264;
+        }
+        this.nvencEnabled = NVENC.equals(normalized);
+        log.info("ffmpeg video encoder: {}{}", normalized,
+                nvencEnabled ? " (cq " + this.nvencCq + ", fallback " + LIBX264 + ")" : "");
     }
 
     @CircuitBreaker(name = "ffmpeg", fallbackMethod = "ffmpegFallback")
@@ -62,24 +93,15 @@ public class FfmpegService {
         log.info("Starting ffmpeg encode: correlationId={} input={}", correlationId, input);
         Span.current().setAttribute("ffmpeg.input", input.toString());
 
-        long start = System.currentTimeMillis();
-        runFfmpeg(List.of(
-                properties.ffmpegPath(),
-                "-y",
-                "-nostats",
-                "-loglevel", "error",
-                "-threads", String.valueOf(properties.ffmpegThreads()),
-                "-i", input.toString(),
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "23",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-movflags", "+faststart",
-                output.toString()
-        ), "ffmpeg", correlationId);
+        long start = System.nanoTime();
+        String used = runWithFallback("codec", "ffmpeg", correlationId, encoder -> command(input, output,
+                NVENC.equals(encoder)
+                        ? List.of("-c:v", NVENC, "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", String.valueOf(nvencCq), "-b:v", "0")
+                        : List.of("-c:v", LIBX264, "-preset", "veryfast", "-crf", "23"),
+                List.of("-c:a", "aac")));
 
-        log.info("ffmpeg encode completed in {}ms: correlationId={}", System.currentTimeMillis() - start, correlationId);
+        long elapsed = recordDuration("codec", used, start);
+        log.info("ffmpeg encode completed in {}ms with {}: correlationId={}", elapsed, used, correlationId);
         return output;
     }
 
@@ -101,31 +123,28 @@ public class FfmpegService {
         }
 
         var output = input.resolveSibling("compressed_" + baseName(input) + ".mp4");
-        long start = System.currentTimeMillis();
-
-        runFfmpeg(List.of(
-                properties.ffmpegPath(),
-                "-y",
-                "-nostats",
-                "-loglevel", "error",
-                "-threads", String.valueOf(properties.ffmpegThreads()),
-                "-i", input.toString(),
-                "-c:v", "libx264",
-                "-preset", "veryfast",
+        long start = System.nanoTime();
+        var rate = List.of(
                 "-b:v",     (videoBitrate / 1000) + "k",
                 "-maxrate", (videoBitrate * 3 / 2 / 1000) + "k",
-                "-bufsize",  (videoBitrate * 2 / 1000) + "k",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-b:a", "128k",
-                "-movflags", "+faststart",
-                output.toString()
-        ), "ffmpeg size-encode", correlationId);
+                "-bufsize",  (videoBitrate * 2 / 1000) + "k");
 
+        String used = runWithFallback("size", "ffmpeg size-encode", correlationId, encoder -> {
+            var video = new ArrayList<String>();
+            if (NVENC.equals(encoder)) {
+                video.addAll(List.of("-c:v", NVENC, "-preset", "p4", "-tune", "hq", "-rc", "vbr"));
+            } else {
+                video.addAll(List.of("-c:v", LIBX264, "-preset", "veryfast"));
+            }
+            video.addAll(rate);
+            return command(input, output, video, List.of("-c:a", "aac", "-b:a", "128k"));
+        });
+
+        long elapsed = recordDuration("size", used, start);
         try {
             long resultSize = Files.size(output);
-            log.info("ffmpeg size-encode done in {}ms: correlationId={} resultSize={}MB",
-                    System.currentTimeMillis() - start, correlationId, resultSize / 1_048_576);
+            log.info("ffmpeg size-encode done in {}ms with {}: correlationId={} resultSize={}MB",
+                    elapsed, used, correlationId, resultSize / 1_048_576);
         } catch (IOException e) {
             throw new DownloadException("ffmpeg size-encode produced no output", e);
         }
@@ -187,6 +206,45 @@ public class FfmpegService {
             log.warn("ffprobe codec detection failed for {}: {}", input, e.getMessage());
             return null;
         }
+    }
+
+    private List<String> command(Path input, Path output, List<String> videoArgs, List<String> audioArgs) {
+        var command = new ArrayList<String>(List.of(
+                properties.ffmpegPath(),
+                "-y",
+                "-nostats",
+                "-loglevel", "error",
+                "-threads", String.valueOf(properties.ffmpegThreads()),
+                "-i", input.toString()));
+        command.addAll(videoArgs);
+        command.addAll(List.of("-pix_fmt", "yuv420p"));
+        command.addAll(audioArgs);
+        command.addAll(List.of("-movflags", "+faststart", output.toString()));
+        return command;
+    }
+
+    private String runWithFallback(String mode, String label, String correlationId,
+                                   Function<String, List<String>> commandFor) {
+        if (nvencEnabled) {
+            try {
+                runFfmpeg(commandFor.apply(NVENC), label + " (nvenc)", correlationId);
+                return NVENC;
+            } catch (DownloadInterruptedException e) {
+                throw e;
+            } catch (DownloadException e) {
+                log.warn("NVENC encode failed, retrying with {}: correlationId={} mode={}", LIBX264, correlationId, mode);
+                meterRegistry.counter("downloader.ffmpeg.nvenc.fallback", "mode", mode).increment();
+            }
+        }
+        runFfmpeg(commandFor.apply(LIBX264), label, correlationId);
+        return LIBX264;
+    }
+
+    private long recordDuration(String mode, String encoder, long startNanos) {
+        long nanos = System.nanoTime() - startNanos;
+        meterRegistry.timer("downloader.ffmpeg.encode.duration", "mode", mode, "encoder", encoder)
+                .record(Duration.ofNanos(nanos));
+        return nanos / 1_000_000;
     }
 
     private void runFfmpeg(List<String> command, String label, String correlationId) {
