@@ -23,7 +23,8 @@ class YtDlpServiceTest {
     @Test
     void acceptsAnyHttpUrlAsFallback() {
         var service = new YtDlpService(FakeTools.properties(tmp, tmp.resolve("downloads"), 10),
-                "/usr/bin/yt-dlp", "/missing/cookies.txt", "http://127.0.0.1:4416", "");
+                "/usr/bin/yt-dlp", "/missing/cookies.txt", "http://127.0.0.1:4416", "",
+                tmp.resolve("jar/cookies.txt").toString());
 
         assertThat(service.supportsUrl("https://youtube.com/shorts/abc")).isTrue();
         assertThat(service.supportsUrl("https://www.instagram.com/reel/abc/")).isTrue();
@@ -43,7 +44,8 @@ class YtDlpServiceTest {
     @Test
     void commandSortsByResolutionAndSkipsTheGenericExtractor() {
         var service = new YtDlpService(FakeTools.properties(tmp, tmp.resolve("downloads"), 10),
-                "/usr/bin/yt-dlp", "/missing/cookies.txt", "http://127.0.0.1:4416", "");
+                "/usr/bin/yt-dlp", "/missing/cookies.txt", "http://127.0.0.1:4416", "",
+                tmp.resolve("jar/cookies.txt").toString());
         var request = new DownloadRequest("corr-ig", "guild-1", "channel-1", "user-1",
                 "token-1", null, "https://www.instagram.com/reel/abc/", "720p");
 
@@ -115,7 +117,7 @@ class YtDlpServiceTest {
 
         var properties = FakeTools.properties(tmp, tmp.resolve("downloads"), 10);
         var service = new YtDlpService(properties, script.toString(), cookies.toString(),
-                "http://127.0.0.1:4416", "http://proxy:8888");
+                "http://127.0.0.1:4416", "http://proxy:8888", tmp.resolve("jar/cookies.txt").toString());
         var request = new DownloadRequest("corr-ytdlp", "guild-1", "channel-1", "user-1",
                 "token-1", null, "https://youtube.com/shorts/abc", "original");
 
@@ -130,5 +132,46 @@ class YtDlpServiceTest {
                 "http://proxy:8888");
         assertThat(Files.readString(result.filePath().getParent().resolve("yt-dlp-cookies.txt")))
                 .isEqualTo("test cookies");
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void instagramRunsWithoutCookies() throws Exception {
+        var tools = Files.createDirectories(tmp.resolve("tools"));
+        var script = tools.resolve("yt-dlp");
+        var cookies = Files.writeString(tmp.resolve("cookies.txt"), "test cookies");
+        Files.writeString(script, """
+                #!/bin/sh
+                output=""
+                cookies=""
+                extractor=""
+                proxy=""
+                while [ "$#" -gt 0 ]; do
+                  case "$1" in
+                    --output) output="$2"; shift 2 ;;
+                    --cookies) cookies="$2"; shift 2 ;;
+                    --extractor-args) extractor="$2"; shift 2 ;;
+                    --proxy) proxy="$2"; shift 2 ;;
+                    *) shift ;;
+                  esac
+                done
+                dir="${output%/*}"
+                mkdir -p "$dir"
+                printf '%s\n%s\n%s\n' "$cookies" "$extractor" "$proxy" > "$dir/args.txt"
+                printf 'valid video bytes' > "$dir/test.mp4"
+                """);
+        assertThat(script.toFile().setExecutable(true)).isTrue();
+
+        var properties = FakeTools.properties(tmp, tmp.resolve("downloads"), 10);
+        var service = new YtDlpService(properties, script.toString(), cookies.toString(),
+                "http://127.0.0.1:4416", "http://proxy:8888", tmp.resolve("jar/cookies.txt").toString());
+        var request = new DownloadRequest("corr-ig-anon", "guild-1", "channel-1", "user-1",
+                "token-1", null, "https://www.instagram.com/reel/abc/", "original");
+
+        var result = service.execute(request, 26_214_400L);
+
+        var args = Files.readString(result.filePath().getParent().resolve("args.txt"));
+        assertThat(args.lines().findFirst()).hasValue("");
+        assertThat(result.filePath().getParent().resolve("yt-dlp-cookies.txt")).doesNotExist();
     }
 }

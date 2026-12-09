@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -76,7 +75,7 @@ public class YtDlpService {
 
     private final DownloaderProperties properties;
     private final String binaryPath;
-    private final String cookiesPath;
+    private final YtDlpCookieJar cookieJar;
     private final String providerUrl;
     private final String proxyUrl;
 
@@ -84,10 +83,11 @@ public class YtDlpService {
                        @Value("${downloader.ytdlp-path:/opt/yt-dlp/bin/yt-dlp}") String binaryPath,
                        @Value("${downloader.ytdlp-cookies-path:/app/cookies-secret/cookies.txt}") String cookiesPath,
                        @Value("${downloader.ytdlp-provider-url:http://127.0.0.1:4416}") String providerUrl,
-                       @Value("${downloader.ytdlp-proxy-url:}") String proxyUrl) {
+                       @Value("${downloader.ytdlp-proxy-url:}") String proxyUrl,
+                       @Value("${downloader.ytdlp-cookie-jar-path:/tmp/yt-dlp-cookies/cookies.txt}") String cookieJarPath) {
         this.properties = properties;
         this.binaryPath = binaryPath;
-        this.cookiesPath = cookiesPath;
+        this.cookieJar = new YtDlpCookieJar(Path.of(cookiesPath), Path.of(cookieJarPath));
         this.providerUrl = providerUrl;
         this.proxyUrl = proxyUrl;
     }
@@ -126,18 +126,22 @@ public class YtDlpService {
 
         Path outputDir = Path.of(properties.tmpDir(), request.correlationId());
         Path writableCookies = outputDir.resolve("yt-dlp-cookies.txt");
+        YtDlpCookieJar.Lease cookies = null;
         try {
             Files.createDirectories(outputDir);
-            Path sourceCookies = Path.of(cookiesPath);
-            if (Files.isRegularFile(sourceCookies)) {
-                Files.copy(sourceCookies, writableCookies, StandardCopyOption.REPLACE_EXISTING);
+            // Instagram: Cobalt is the only client that uses the logged-in session (it tries
+            // anonymously first and keeps the rotated cookies). The same session showing up from a
+            // second client with another fingerprint is what makes Instagram invalidate it, so
+            // yt-dlp always goes in anonymously there.
+            if (!isInstagramUrl(request.url())) {
+                cookies = cookieJar.checkout(writableCookies);
             }
         } catch (IOException e) {
             throw new DownloadException("Failed to prepare yt-dlp working directory", e);
         }
 
         List<String> command = buildCommand(request, maxBytes, outputDir,
-                Files.isRegularFile(writableCookies) ? writableCookies : null);
+                cookies != null ? cookies.file() : null);
         ProcessRunner.Result processResult;
         try {
             processResult = ProcessRunner.run(command,
@@ -157,6 +161,7 @@ public class YtDlpService {
                     request.correlationId(), processResult.exitCode(), error);
             throw classifyFailure(processResult.exitCode(), error);
         }
+        cookieJar.commit(cookies);
 
         Path downloaded = findDownloadedFile(outputDir, writableCookies);
         if (downloaded == null) {

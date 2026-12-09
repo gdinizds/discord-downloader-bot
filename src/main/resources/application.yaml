@@ -86,6 +86,7 @@ downloader:
   ytdlp-cookies-path: ${YTDLP_COOKIES_PATH:/app/cookies-secret/cookies.txt}
   ytdlp-provider-url: ${YTDLP_POT_PROVIDER_URL:http://127.0.0.1:4416}
   ytdlp-proxy-url: ${YTDLP_PROXY_URL:}
+  ytdlp-cookie-jar-path: ${YTDLP_COOKIE_JAR_PATH:/tmp/yt-dlp-cookies/cookies.txt}
   ffmpeg-path: /usr/bin/ffmpeg
   ffmpeg-threads: ${FFMPEG_THREADS:2}
   tmp-dir: /tmp/discord-downloads
