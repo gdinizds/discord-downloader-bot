@@ -33,6 +33,9 @@ class FfmpegEncoderSelectionTest {
     private static final String FAKE_FFPROBE = """
             #!/bin/sh
             dir=$(dirname "$0")
+            case "$*" in
+              *stream=height*) if [ -f "$dir/height" ]; then cat "$dir/height"; else echo "1080"; fi; exit 0 ;;
+            esac
             if [ -f "$dir/duration" ]; then cat "$dir/duration"; else echo "60.0"; fi
             """;
 
@@ -113,16 +116,57 @@ class FfmpegEncoderSelectionTest {
     }
 
     @Test
-    void lowTargetBitrateSkipsNvencForSizeMode() throws IOException {
+    void longVideoIsDownscaledTo480pAndStaysOnNvenc() throws IOException {
         var service = service("h264_nvenc");
         Files.writeString(tmp.resolve("bin/duration"), "552.0\n");
 
         service.encodeToSize(input(), "c8", 26_214_400L);
 
         assertThat(calls()).hasSize(1);
+        assertThat(calls().get(0)).contains("-vf scale=-2:'min(ih,480)' -c:v h264_nvenc");
+        assertThat(registry.get("downloader.ffmpeg.size.downscale").tag("height", "480").counter().count()).isEqualTo(1.0);
+        assertThat(registry.find("downloader.ffmpeg.nvenc.fallback").counter()).isNull();
+    }
+
+    @Test
+    void sourceSmallerThanTargetIsNotScaled() throws IOException {
+        var service = service("h264_nvenc");
+        Files.writeString(tmp.resolve("bin/height"), "360\n");
+
+        service.encodeToSize(input(), "c9", 10_485_760L);
+
+        assertThat(calls().get(0)).doesNotContain("-vf").contains("-c:v h264_nvenc");
+    }
+
+    @Test
+    void unknownSourceHeightStillCapsResolution() throws IOException {
+        var service = service("libx264");
+        Files.writeString(tmp.resolve("bin/height"), "N/A\n");
+
+        service.encodeToSize(input(), "c10", 10_485_760L);
+
+        assertThat(calls().get(0)).contains("-vf scale=-2:'min(ih,540)' -c:v libx264");
+    }
+
+    @Test
+    void highMinimumFallsBackToLibx264ForSizeMode() throws IOException {
+        var service = service("h264_nvenc", 5000);
+
+        service.encodeToSize(input(), "c11", 10_485_760L);
+
+        assertThat(calls()).hasSize(1);
         assertThat(calls().get(0)).contains("-c:v libx264").doesNotContain("nvenc");
         assertThat(registry.get("downloader.ffmpeg.nvenc.fallback").tags("mode", "size", "reason", "low_bitrate").counter().count())
                 .isEqualTo(1.0);
+    }
+
+    @Test
+    void targetHeightFollowsBitrate() {
+        assertThat(FfmpegService.targetHeight(3_000_000)).isEqualTo(Integer.MAX_VALUE);
+        assertThat(FfmpegService.targetHeight(1_500_000)).isEqualTo(720);
+        assertThat(FfmpegService.targetHeight(800_000)).isEqualTo(540);
+        assertThat(FfmpegService.targetHeight(221_000)).isEqualTo(480);
+        assertThat(FfmpegService.targetHeight(180_000)).isEqualTo(360);
     }
 
     @Test
@@ -148,13 +192,17 @@ class FfmpegEncoderSelectionTest {
     }
 
     private FfmpegService service(String encoder) throws IOException {
+        return service(encoder, 1000);
+    }
+
+    private FfmpegService service(String encoder, int nvencMinSizeKbps) throws IOException {
         var bin = Files.createDirectories(tmp.resolve("bin"));
         write(bin.resolve("ffmpeg"), FAKE_FFMPEG);
         write(bin.resolve("ffprobe"), FAKE_FFPROBE);
         var s3 = new DownloaderProperties.S3Properties("http://garage:3900", "bucket", "key", "secret", "garage");
         var props = new DownloaderProperties(s3, "http://localhost:9000", bin.resolve("ffmpeg").toString(), 2,
                 tmp.resolve("work").toString(), 26_214_400L, 10);
-        return new FfmpegService(props, registry, encoder, 28);
+        return new FfmpegService(props, registry, encoder, 28, nvencMinSizeKbps);
     }
 
     private Path input() throws IOException {

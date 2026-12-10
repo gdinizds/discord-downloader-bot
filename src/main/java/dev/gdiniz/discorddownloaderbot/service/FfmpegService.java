@@ -49,6 +49,7 @@ public class FfmpegService {
     static final String NVENC = "h264_nvenc";
     static final int DEFAULT_NVENC_CQ = 28;
     static final int DEFAULT_NVENC_MIN_SIZE_KBPS = 1000;
+    static final int REFERENCE_HEIGHT = 1080;
 
     public record MediaInfo(String videoCodec, String audioCodec) {
         public boolean hasVideo() {
@@ -123,8 +124,14 @@ public class FfmpegService {
 
         long videoBitrate = targetVideoBitrate(duration, maxBytes);
 
-        log.info("Size compression: correlationId={} duration={}s videoBitrate={}kbps",
-                correlationId, (int) duration, videoBitrate / 1000);
+        int sourceHeight = probeHeight(input);
+        int targetHeight = targetHeight(videoBitrate);
+        boolean downscale = targetHeight != Integer.MAX_VALUE && (sourceHeight <= 0 || sourceHeight > targetHeight);
+        int effectiveHeight = downscale ? targetHeight : (sourceHeight > 0 ? sourceHeight : REFERENCE_HEIGHT);
+
+        log.info("Size compression: correlationId={} duration={}s videoBitrate={}kbps sourceHeight={} outputHeight={}",
+                correlationId, (int) duration, videoBitrate / 1000,
+                sourceHeight > 0 ? sourceHeight : "unknown", downscale ? targetHeight : "source");
 
         if (videoBitrate < MIN_VIDEO_BITRATE_BPS) {
             log.warn("Calculated bitrate {}kbps below minimum — video too long to compress acceptably",
@@ -139,11 +146,19 @@ public class FfmpegService {
                 "-maxrate", (videoBitrate * 3 / 2 / 1000) + "k",
                 "-bufsize",  (videoBitrate * 2 / 1000) + "k");
 
-        boolean tryNvenc = nvencEnabled && videoBitrate >= nvencMinSizeBitrateBps;
+        var scaleFilter = downscale
+                ? List.of("-vf", "scale=-2:'min(ih," + targetHeight + ")'")
+                : List.<String>of();
+        long nvencMinimum = nvencMinimumFor(effectiveHeight);
+
+        boolean tryNvenc = nvencEnabled && videoBitrate >= nvencMinimum;
         if (nvencEnabled && !tryNvenc) {
             meterRegistry.counter("downloader.ffmpeg.nvenc.fallback", "mode", "size", "reason", "low_bitrate").increment();
-            log.info("Target bitrate {}kbps below NVENC minimum {}kbps, using {}: correlationId={}",
-                    videoBitrate / 1000, nvencMinSizeBitrateBps / 1000, LIBX264, correlationId);
+            log.info("Target bitrate {}kbps below NVENC minimum {}kbps at {}p, using {}: correlationId={}",
+                    videoBitrate / 1000, nvencMinimum / 1000, effectiveHeight, LIBX264, correlationId);
+        }
+        if (downscale) {
+            meterRegistry.counter("downloader.ffmpeg.size.downscale", "height", String.valueOf(targetHeight)).increment();
         }
         BooleanSupplier fitsLimit = () -> {
             try {
@@ -157,7 +172,7 @@ public class FfmpegService {
             }
         };
         String used = runWithFallback("size", "ffmpeg size-encode", correlationId, tryNvenc, fitsLimit, encoder -> {
-            var video = new ArrayList<String>();
+            var video = new ArrayList<String>(scaleFilter);
             if (NVENC.equals(encoder)) {
                 video.addAll(List.of("-c:v", NVENC, "-preset", "p4", "-tune", "hq", "-rc", "vbr"));
             } else {
@@ -170,12 +185,47 @@ public class FfmpegService {
         long elapsed = recordDuration("size", used, start);
         try {
             long resultSize = Files.size(output);
-            log.info("ffmpeg size-encode done in {}ms with {}: correlationId={} resultSize={}MB",
-                    elapsed, used, correlationId, resultSize / 1_048_576);
+            log.info("ffmpeg size-encode done in {}ms with {} at {}p: correlationId={} resultSize={}MB",
+                    elapsed, used, effectiveHeight, correlationId, resultSize / 1_048_576);
         } catch (IOException e) {
             throw new DownloadException("ffmpeg size-encode produced no output", e);
         }
         return output;
+    }
+
+    static int targetHeight(long videoBitrateBps) {
+        if (videoBitrateBps >= 2_500_000) return Integer.MAX_VALUE;
+        if (videoBitrateBps >= 1_200_000) return 720;
+        if (videoBitrateBps >= 600_000) return 540;
+        if (videoBitrateBps >= 200_000) return 480;
+        return 360;
+    }
+
+    long nvencMinimumFor(int height) {
+        double ratio = (double) height / REFERENCE_HEIGHT;
+        return (long) (nvencMinSizeBitrateBps * Math.min(1.0, ratio * ratio));
+    }
+
+    int probeHeight(Path input) {
+        try {
+            var result = ProcessRunner.run(List.of(
+                    ffprobePath(),
+                    "-v", "error",
+                    "-select_streams", "v:0",
+                    "-show_entries", "stream=height",
+                    "-of", "csv=p=0",
+                    input.toString()
+            ), PROBE_TIMEOUT, 5, false);
+            if (!result.succeeded()) return -1;
+            var out = result.output().strip().split("\\s+")[0].replace(",", "");
+            return out.isBlank() ? -1 : Integer.parseInt(out);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DownloadInterruptedException("ffprobe interrupted", e);
+        } catch (Exception e) {
+            log.warn("ffprobe height detection failed for {}: {}", input, e.getMessage());
+            return -1;
+        }
     }
 
     public boolean canFitInSize(double durationSeconds, long maxBytes) {
