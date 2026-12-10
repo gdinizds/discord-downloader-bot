@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 @Service
@@ -47,6 +48,7 @@ public class FfmpegService {
     static final String LIBX264 = "libx264";
     static final String NVENC = "h264_nvenc";
     static final int DEFAULT_NVENC_CQ = 28;
+    static final int DEFAULT_NVENC_MIN_SIZE_KBPS = 1000;
 
     public record MediaInfo(String videoCodec, String audioCodec) {
         public boolean hasVideo() {
@@ -62,19 +64,26 @@ public class FfmpegService {
     private final MeterRegistry meterRegistry;
     private final boolean nvencEnabled;
     private final int nvencCq;
+    private final long nvencMinSizeBitrateBps;
 
     public FfmpegService(DownloaderProperties properties) {
-        this(properties, new SimpleMeterRegistry(), LIBX264, DEFAULT_NVENC_CQ);
+        this(properties, new SimpleMeterRegistry(), LIBX264, DEFAULT_NVENC_CQ, DEFAULT_NVENC_MIN_SIZE_KBPS);
+    }
+
+    public FfmpegService(DownloaderProperties properties, MeterRegistry meterRegistry, String encoder, int nvencCq) {
+        this(properties, meterRegistry, encoder, nvencCq, DEFAULT_NVENC_MIN_SIZE_KBPS);
     }
 
     @Autowired
     public FfmpegService(DownloaderProperties properties,
                          MeterRegistry meterRegistry,
                          @Value("${downloader.ffmpeg-encoder:libx264}") String encoder,
-                         @Value("${downloader.ffmpeg-nvenc-cq:28}") int nvencCq) {
+                         @Value("${downloader.ffmpeg-nvenc-cq:28}") int nvencCq,
+                         @Value("${downloader.ffmpeg-nvenc-min-size-kbps:1000}") int nvencMinSizeKbps) {
         this.properties = properties;
         this.meterRegistry = meterRegistry;
         this.nvencCq = nvencCq >= 1 && nvencCq <= 51 ? nvencCq : DEFAULT_NVENC_CQ;
+        this.nvencMinSizeBitrateBps = Math.max(0, nvencMinSizeKbps) * 1000L;
         String normalized = encoder == null ? LIBX264 : encoder.strip().toLowerCase(Locale.ROOT);
         if (!LIBX264.equals(normalized) && !NVENC.equals(normalized)) {
             log.warn("Unknown ffmpeg encoder '{}', using {}", encoder, LIBX264);
@@ -82,7 +91,8 @@ public class FfmpegService {
         }
         this.nvencEnabled = NVENC.equals(normalized);
         log.info("ffmpeg video encoder: {}{}", normalized,
-                nvencEnabled ? " (cq " + this.nvencCq + ", fallback " + LIBX264 + ")" : "");
+                nvencEnabled ? " (cq " + this.nvencCq + ", size mode from " + nvencMinSizeBitrateBps / 1000
+                        + "kbps, fallback " + LIBX264 + ")" : "");
     }
 
     @CircuitBreaker(name = "ffmpeg", fallbackMethod = "ffmpegFallback")
@@ -94,7 +104,7 @@ public class FfmpegService {
         Span.current().setAttribute("ffmpeg.input", input.toString());
 
         long start = System.nanoTime();
-        String used = runWithFallback("codec", "ffmpeg", correlationId, encoder -> command(input, output,
+        String used = runWithFallback("codec", "ffmpeg", correlationId, nvencEnabled, () -> true, encoder -> command(input, output,
                 NVENC.equals(encoder)
                         ? List.of("-c:v", NVENC, "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", String.valueOf(nvencCq), "-b:v", "0")
                         : List.of("-c:v", LIBX264, "-preset", "veryfast", "-crf", "23"),
@@ -129,7 +139,24 @@ public class FfmpegService {
                 "-maxrate", (videoBitrate * 3 / 2 / 1000) + "k",
                 "-bufsize",  (videoBitrate * 2 / 1000) + "k");
 
-        String used = runWithFallback("size", "ffmpeg size-encode", correlationId, encoder -> {
+        boolean tryNvenc = nvencEnabled && videoBitrate >= nvencMinSizeBitrateBps;
+        if (nvencEnabled && !tryNvenc) {
+            meterRegistry.counter("downloader.ffmpeg.nvenc.fallback", "mode", "size", "reason", "low_bitrate").increment();
+            log.info("Target bitrate {}kbps below NVENC minimum {}kbps, using {}: correlationId={}",
+                    videoBitrate / 1000, nvencMinSizeBitrateBps / 1000, LIBX264, correlationId);
+        }
+        BooleanSupplier fitsLimit = () -> {
+            try {
+                long size = Files.size(output);
+                if (size <= maxBytes) return true;
+                log.warn("NVENC output {}MB exceeds limit {}MB, retrying with {}: correlationId={}",
+                        size / 1_048_576, maxBytes / 1_048_576, LIBX264, correlationId);
+                return false;
+            } catch (IOException e) {
+                return false;
+            }
+        };
+        String used = runWithFallback("size", "ffmpeg size-encode", correlationId, tryNvenc, fitsLimit, encoder -> {
             var video = new ArrayList<String>();
             if (NVENC.equals(encoder)) {
                 video.addAll(List.of("-c:v", NVENC, "-preset", "p4", "-tune", "hq", "-rc", "vbr"));
@@ -223,17 +250,18 @@ public class FfmpegService {
         return command;
     }
 
-    private String runWithFallback(String mode, String label, String correlationId,
-                                   Function<String, List<String>> commandFor) {
-        if (nvencEnabled) {
+    private String runWithFallback(String mode, String label, String correlationId, boolean tryNvenc,
+                                   BooleanSupplier acceptNvencOutput, Function<String, List<String>> commandFor) {
+        if (tryNvenc) {
             try {
                 runFfmpeg(commandFor.apply(NVENC), label + " (nvenc)", correlationId);
-                return NVENC;
+                if (acceptNvencOutput.getAsBoolean()) return NVENC;
+                meterRegistry.counter("downloader.ffmpeg.nvenc.fallback", "mode", mode, "reason", "oversize").increment();
             } catch (DownloadInterruptedException e) {
                 throw e;
             } catch (DownloadException e) {
                 log.warn("NVENC encode failed, retrying with {}: correlationId={} mode={}", LIBX264, correlationId, mode);
-                meterRegistry.counter("downloader.ffmpeg.nvenc.fallback", "mode", mode).increment();
+                meterRegistry.counter("downloader.ffmpeg.nvenc.fallback", "mode", mode, "reason", "error").increment();
             }
         }
         runFfmpeg(commandFor.apply(LIBX264), label, correlationId);

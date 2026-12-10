@@ -91,6 +91,7 @@ downloader:
   ffmpeg-threads: ${FFMPEG_THREADS:2}
   ffmpeg-encoder: ${FFMPEG_ENCODER:libx264}
   ffmpeg-nvenc-cq: ${FFMPEG_NVENC_CQ:28}
+  ffmpeg-nvenc-min-size-kbps: ${FFMPEG_NVENC_MIN_SIZE_KBPS:1000}
   tmp-dir: /tmp/discord-downloads
   discord-max-file-bytes: 26214400
   processing-timeout-seconds: 240
