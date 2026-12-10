@@ -23,14 +23,17 @@ class FfmpegEncoderSelectionTest {
             echo "$*" >> "$dir/calls.log"
             for last in "$@"; do :; done
             case "$*" in
-              *h264_nvenc*) [ -f "$dir/nvenc-broken" ] && { echo "No NVENC capable devices found"; exit 1; } ;;
+              *h264_nvenc*)
+                [ -f "$dir/nvenc-broken" ] && { echo "No NVENC capable devices found"; exit 1; }
+                [ -f "$dir/nvenc-oversize" ] && { head -c 11000000 /dev/zero > "$last"; exit 0; } ;;
             esac
             : > "$last"
             """;
 
     private static final String FAKE_FFPROBE = """
             #!/bin/sh
-            echo "60.0"
+            dir=$(dirname "$0")
+            if [ -f "$dir/duration" ]; then cat "$dir/duration"; else echo "60.0"; fi
             """;
 
     @TempDir
@@ -72,7 +75,7 @@ class FfmpegEncoderSelectionTest {
         assertThat(calls()).hasSize(2);
         assertThat(calls().get(0)).contains("h264_nvenc");
         assertThat(calls().get(1)).contains("-c:v libx264").doesNotContain("nvenc");
-        assertThat(registry.get("downloader.ffmpeg.nvenc.fallback").tag("mode", "codec").counter().count()).isEqualTo(1.0);
+        assertThat(registry.get("downloader.ffmpeg.nvenc.fallback").tags("mode", "codec", "reason", "error").counter().count()).isEqualTo(1.0);
         assertThat(timerCount("codec", "libx264")).isEqualTo(1);
     }
 
@@ -91,6 +94,35 @@ class FfmpegEncoderSelectionTest {
                 .contains("-c:a aac -b:a 128k")
                 .doesNotContain("-cq");
         assertThat(timerCount("size", "h264_nvenc")).isEqualTo(1);
+    }
+
+    @Test
+    void oversizedNvencOutputIsRedoneWithLibx264() throws IOException {
+        var service = service("h264_nvenc");
+        Files.writeString(tmp.resolve("bin/nvenc-oversize"), "");
+
+        var output = service.encodeToSize(input(), "c7", 10_485_760L);
+
+        assertThat(Files.size(output)).isZero();
+        assertThat(calls()).hasSize(2);
+        assertThat(calls().get(0)).contains("h264_nvenc");
+        assertThat(calls().get(1)).contains("-c:v libx264").doesNotContain("nvenc");
+        assertThat(registry.get("downloader.ffmpeg.nvenc.fallback").tags("mode", "size", "reason", "oversize").counter().count())
+                .isEqualTo(1.0);
+        assertThat(timerCount("size", "libx264")).isEqualTo(1);
+    }
+
+    @Test
+    void lowTargetBitrateSkipsNvencForSizeMode() throws IOException {
+        var service = service("h264_nvenc");
+        Files.writeString(tmp.resolve("bin/duration"), "552.0\n");
+
+        service.encodeToSize(input(), "c8", 26_214_400L);
+
+        assertThat(calls()).hasSize(1);
+        assertThat(calls().get(0)).contains("-c:v libx264").doesNotContain("nvenc");
+        assertThat(registry.get("downloader.ffmpeg.nvenc.fallback").tags("mode", "size", "reason", "low_bitrate").counter().count())
+                .isEqualTo(1.0);
     }
 
     @Test
