@@ -76,6 +76,7 @@ spring:
     schemas: downloader
 
 downloader:
+  max-concurrent-downloads: ${MAX_CONCURRENT_DOWNLOADS:6}
   s3:
     endpoint: ${downloader.s3.endpoint:${gateway.garage.endpoint:${GATEWAY_GARAGE_ENDPOINT:http://garage.garage.svc.cluster.local:3900}}}
     bucket: ${downloader.s3.bucket:${gateway.garage.bucket:${GATEWAY_GARAGE_BUCKET:discord-gateway-attachments}}}

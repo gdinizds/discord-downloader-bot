@@ -60,6 +60,24 @@ class EventConsumerTest {
     }
 
     @Test
+    void consumeMessageCommand_rethrowsWhenNoDownloadSlotIsTaken() {
+        var rejecting = new EventConsumer(orchestrator, objectMapper, task -> {
+            throw new java.util.concurrent.RejectedExecutionException("shutting down");
+        });
+        var payload = """
+                {
+                  "eventType": "MESSAGE_COMMAND",
+                  "correlationId": "msg-789",
+                  "rawPayload": { "args": ["https://tiktok.com/@user/video/123"] }
+                }
+                """;
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> rejecting.consumeMessageCommand(payload, "baixar"))
+                .isInstanceOf(java.util.concurrent.RejectedExecutionException.class);
+        verifyNoInteractions(orchestrator);
+    }
+
+    @Test
     void consumeInteraction_withWrongCommandName_doesNotDispatch() {
         consumer.consumeInteraction("{}", "other");
 
