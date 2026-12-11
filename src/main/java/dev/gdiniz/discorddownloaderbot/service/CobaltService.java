@@ -6,6 +6,7 @@ import dev.gdiniz.discorddownloaderbot.dto.DownloadException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadRequest;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadResult;
+import dev.gdiniz.discorddownloaderbot.dto.PostText;
 import dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException;
 import io.github.resilience4j.bulkhead.annotation.Bulkhead;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
@@ -191,7 +192,7 @@ public class CobaltService {
 
         log.info("Cobalt download completed in {}ms: correlationId={} file={} size={}",
                 System.currentTimeMillis() - start, request.correlationId(), name, size);
-        return new DownloadResult(file, title, size, ext, List.of(file));
+        return new DownloadResult(file, title, size, ext, List.of(file), postText(root));
     }
 
     private DownloadResult handlePicker(JsonNode root, DownloadRequest request, Path outputDir, long maxBytes, long start) {
@@ -236,7 +237,19 @@ public class CobaltService {
 
         log.info("Cobalt picker completed in {}ms: correlationId={} files={} totalSize={}",
                 System.currentTimeMillis() - start, request.correlationId(), files.size(), totalSize);
-        return new DownloadResult(primary, title, totalSize, ext, files);
+        return new DownloadResult(primary, title, totalSize, ext, files, postText(root));
+    }
+
+    static PostText postText(JsonNode root) {
+        JsonNode text = root.path("text");
+        if (!text.isObject()) {
+            return null;
+        }
+        return PostText.of(
+                text.path("title").asText(null),
+                text.path("description").asText(null),
+                text.path("author").asText(null)
+        );
     }
 
     private boolean isCobaltHost(String url) {

@@ -92,6 +92,46 @@ class CobaltServiceTest {
     }
 
     @Test
+    void responseTextIsExposedAsPostText() {
+        byte[] videoBytes = new byte[]{0, 1, 2};
+        server.createContext("/", exchange -> {
+            if ("POST".equals(exchange.getRequestMethod())) {
+                byte[] json = ("""
+                        {"status":"redirect","url":"http://127.0.0.1:%d/media","filename":"instagram_abc.mp4",
+                         "text":{"description":"Recebendo dividendos #ativos #fyp","author":"deiltonc.oficial"}}
+                        """.formatted(port)).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, json.length);
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(json);
+                }
+            } else {
+                exchange.getResponseHeaders().add("Content-Type", "video/mp4");
+                exchange.sendResponseHeaders(200, videoBytes.length);
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(videoBytes);
+                }
+            }
+        });
+        server.start();
+
+        var result = service.execute(request("corr-text", "https://www.instagram.com/reel/abc/", "original"), 26_214_400L);
+
+        assertThat(result.text()).isNotNull();
+        assertThat(result.text().title()).isNull();
+        assertThat(result.text().description()).isEqualTo("Recebendo dividendos #ativos #fyp");
+        assertThat(result.text().author()).isEqualTo("deiltonc.oficial");
+    }
+
+    @Test
+    void responseWithoutTextHasNoPostText() {
+        var root = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree("{\"status\":\"tunnel\",\"text\":{\"description\":\"   \"}}");
+
+        assertThat(CobaltService.postText(root)).isNull();
+    }
+
+    @Test
     void pickerResponseDownloadsAllItemsWithoutOverwriting() {
         byte[] imgBytes = new byte[]{9, 8, 7};
         server.createContext("/", exchange -> {
