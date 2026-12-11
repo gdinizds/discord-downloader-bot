@@ -27,12 +27,16 @@ public class KafkaConfig {
     @Value("${spring.kafka.bootstrap-servers}")
     private String bootstrapServers;
 
+    @Value("${spring.kafka.listener.concurrency:3}")
+    private int listenerConcurrency;
+
     @Bean
     public ConcurrentKafkaListenerContainerFactory<String, String> kafkaListenerContainerFactory(
             ConsumerFactory<String, String> consumerFactory,
             KafkaTemplate<String, String> kafkaTemplate) {
         var factory = new ConcurrentKafkaListenerContainerFactory<String, String>();
         factory.setConsumerFactory(consumerFactory);
+        factory.setConcurrency(Math.max(1, listenerConcurrency));
         factory.getContainerProperties()
                 .setListenerTaskExecutor(new VirtualThreadTaskExecutor("kafka-listener-"));
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.RECORD);
