@@ -186,6 +186,24 @@ class CobaltServiceTest {
     }
 
     @Test
+    void liveErrorMapsToLiveContentException() {
+        server.createContext("/", exchange -> {
+            byte[] json = """
+                    {"status":"error","error":{"code":"error.api.content.video.live"}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(400, json.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(json);
+            }
+        });
+        server.start();
+
+        assertThatThrownBy(() -> service.execute(request("corr-live", "https://youtube.com/watch?v=live", "original"), 1024))
+                .isInstanceOf(dev.gdiniz.discorddownloaderbot.dto.LiveContentException.class);
+    }
+
+    @Test
     void unavailableErrorMapsToContentUnavailableException() {
         server.createContext("/", exchange -> {
             byte[] json = """

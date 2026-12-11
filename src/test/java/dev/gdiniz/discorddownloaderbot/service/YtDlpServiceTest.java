@@ -52,6 +52,8 @@ class YtDlpServiceTest {
         var command = service.buildCommand(request, 10_000_000L, tmp, null);
 
         assertThat(command).containsSequence("--use-extractors", "default,-generic");
+        assertThat(command).containsSequence("--match-filter",
+                "!is_live & live_status!=?is_live & live_status!=?is_upcoming & live_status!=?post_live");
         assertThat(command).containsSequence("--format", "bv*+ba/b");
         assertThat(command).containsSequence("--format-sort", "res:720,vcodec:h264,acodec:aac,ext:mp4:m4a");
     }
@@ -77,6 +79,15 @@ class YtDlpServiceTest {
         assertThat(YtDlpService.classifyFailure(1, "ERROR: something odd"))
                 .isExactlyInstanceOf(DownloadException.class)
                 .hasMessageContaining("something odd");
+    }
+
+    @Test
+    void recognisesLiveStreams() {
+        assertThat(YtDlpService.classifyFailure(1, "ERROR: [youtube] abc: This live event will begin in 3 hours."))
+                .isInstanceOf(dev.gdiniz.discorddownloaderbot.dto.LiveContentException.class);
+        assertThat(YtDlpService.isLiveOutput(
+                "[download] Live now does not pass filter (!is_live & live_status!=?is_live), skipping ..")).isTrue();
+        assertThat(YtDlpService.isLiveOutput("[download] Destination: video.mp4")).isFalse();
     }
 
     @Test

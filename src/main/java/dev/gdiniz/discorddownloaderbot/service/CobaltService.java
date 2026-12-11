@@ -6,6 +6,7 @@ import dev.gdiniz.discorddownloaderbot.dto.DownloadException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadRequest;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadResult;
+import dev.gdiniz.discorddownloaderbot.dto.LiveContentException;
 import dev.gdiniz.discorddownloaderbot.dto.PostText;
 import dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException;
 import io.github.resilience4j.bulkhead.annotation.Bulkhead;
@@ -280,6 +281,10 @@ public class CobaltService {
         String code = root.path("error").path("code").asText("");
         String text = root.path("text").asText("");
         String combined = (code + " " + text).toLowerCase(Locale.ROOT);
+
+        if (combined.contains("content.video.live")) {
+            return new LiveContentException("Cobalt refused a live stream (" + code + ")");
+        }
 
         if (httpStatus == 401 || httpStatus == 403 || httpStatus == 429
                 || BLOCKED_ERROR_MARKERS.stream().anyMatch(combined::contains)) {
