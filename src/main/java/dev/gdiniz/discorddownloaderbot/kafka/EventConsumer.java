@@ -18,6 +18,7 @@ import org.slf4j.MDC;
 
 import java.util.Locale;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 @Component
 public class EventConsumer {
@@ -73,15 +74,9 @@ public class EventConsumer {
                     url,
                     normalizeQualidade(event.extractQualidade())
             );
-            executor.execute(() -> {
-                MDC.put("correlationId", request.correlationId());
-                if (request.guildId() != null) MDC.put("guildId", request.guildId());
-                try {
-                    orchestrator.process(request);
-                } finally {
-                    MDC.clear();
-                }
-            });
+            dispatch(request);
+        } catch (RejectedExecutionException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Failed to process interaction event", e);
         } finally {
@@ -123,20 +118,26 @@ public class EventConsumer {
                     url,
                     "original"
             );
-            executor.execute(() -> {
-                MDC.put("correlationId", request.correlationId());
-                if (request.guildId() != null) MDC.put("guildId", request.guildId());
-                try {
-                    orchestrator.process(request);
-                } finally {
-                    MDC.clear();
-                }
-            });
+            dispatch(request);
+        } catch (RejectedExecutionException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Failed to process message command event", e);
         } finally {
             MDC.clear();
         }
+    }
+
+    private void dispatch(DownloadRequest request) {
+        executor.execute(() -> {
+            MDC.put("correlationId", request.correlationId());
+            if (request.guildId() != null) MDC.put("guildId", request.guildId());
+            try {
+                orchestrator.process(request);
+            } finally {
+                MDC.clear();
+            }
+        });
     }
 
     static String normalizeQualidade(String raw) {

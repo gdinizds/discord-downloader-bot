@@ -19,7 +19,9 @@ import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.util.backoff.FixedBackOff;
 
 import java.util.Map;
-import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 
 @Configuration
 public class KafkaConfig {
@@ -42,8 +44,21 @@ public class KafkaConfig {
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.RECORD);
         var recoverer = new DeadLetterPublishingRecoverer(kafkaTemplate,
                 (record, ex) -> new TopicPartition(record.topic() + ".dlt", record.partition()));
-        factory.setCommonErrorHandler(new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 2L)));
+        var errorHandler = new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 2L));
+        errorHandler.setBackOffFunction((record, ex) -> isRejectedDownload(ex)
+                ? new FixedBackOff(5000L, FixedBackOff.UNLIMITED_ATTEMPTS)
+                : null);
+        factory.setCommonErrorHandler(errorHandler);
         return factory;
+    }
+
+    static boolean isRejectedDownload(Throwable ex) {
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            if (t instanceof RejectedExecutionException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Bean
@@ -68,7 +83,12 @@ public class KafkaConfig {
     }
 
     @Bean(name = "downloadTaskExecutor")
-    public Executor downloadTaskExecutor() {
-        return Runnable::run;
+    public BoundedDownloadExecutor downloadTaskExecutor(
+            @Value("${downloader.max-concurrent-downloads:6}") int maxConcurrentDownloads,
+            MeterRegistry meterRegistry) {
+        var executor = new BoundedDownloadExecutor(maxConcurrentDownloads);
+        Gauge.builder("downloader.slots.in_use", executor, BoundedDownloadExecutor::inUse).register(meterRegistry);
+        Gauge.builder("downloader.slots.max", executor, BoundedDownloadExecutor::maxConcurrent).register(meterRegistry);
+        return executor;
     }
 }
