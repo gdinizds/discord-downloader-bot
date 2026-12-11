@@ -15,6 +15,7 @@ import dev.gdiniz.discorddownloaderbot.dto.DownloadResult;
 import dev.gdiniz.discorddownloaderbot.dto.GatewayResponse;
 import dev.gdiniz.discorddownloaderbot.kafka.ResponseProducer;
 import dev.gdiniz.discorddownloaderbot.util.MetadataUtils;
+import dev.gdiniz.discorddownloaderbot.util.PostCaptionFormatter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.opentelemetry.api.trace.Span;
 import jakarta.annotation.PostConstruct;
@@ -383,7 +384,7 @@ public class DownloadOrchestrator implements DisposableBean {
 
             replied.set(true);
             responseProducer.send(buildReply(request, isInteraction, announced.get(),
-                    MetadataUtils.truncateWithEllipsis(result.title(), 2000), null, attachments, true));
+                    replyContent(result), null, attachments, true));
 
             job.markDone(totalActualSize, String.join(",", s3Keys));
             jobRepository.save(job);
@@ -462,6 +463,14 @@ public class DownloadOrchestrator implements DisposableBean {
         return message.length() > 2000 ? message.substring(0, 2000) : message;
     }
 
+    static String replyContent(DownloadResult result) {
+        String caption = PostCaptionFormatter.format(result.text());
+        if (caption != null) {
+            return caption;
+        }
+        return MetadataUtils.truncateWithEllipsis(result.title(), 2000);
+    }
+
     private static String uploadName(String title, Path file, int index, int totalFiles) {
         var name = file.getFileName().toString();
         int dot = name.lastIndexOf('.');
@@ -497,7 +506,10 @@ public class DownloadOrchestrator implements DisposableBean {
             log.warn("Cobalt returned only an image for an Instagram reel, trying yt-dlp: correlationId={}",
                     request.correlationId());
             DownloadResult video = tryYtDlp(request, maxFileBytes, timedOut, failures);
-            return video != null ? video : result;
+            if (video == null) {
+                return result;
+            }
+            return video.text() != null ? video : video.withText(result.text());
         }
         if (result != null) {
             return result;

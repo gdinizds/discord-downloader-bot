@@ -9,6 +9,7 @@ import dev.gdiniz.discorddownloaderbot.dto.DownloadException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadRequest;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadResult;
+import dev.gdiniz.discorddownloaderbot.dto.PostText;
 import dev.gdiniz.discorddownloaderbot.dto.GatewayResponse;
 import dev.gdiniz.discorddownloaderbot.kafka.ResponseProducer;
 import dev.gdiniz.discorddownloaderbot.testsupport.FakeTools;
@@ -74,6 +75,22 @@ class DownloadOrchestratorTest {
         when(ffmpeg.canFitInSize(anyDouble(), anyLong())).thenReturn(true);
         when(directDownload.isDirectMediaUrl(anyString())).thenReturn(false);
         orchestrator = orchestrator(10);
+    }
+
+    @Test
+    void successfulDownloadRepliesWithPostCaptionWhenAvailable() throws Exception {
+        var file = downloaded("corr-caption", "clip.mp4", 2048);
+        var text = PostText.of(null, "Recebendo dividendos #ativos #fyp", "deiltonc.oficial");
+        when(cobalt.execute(any(), anyLong()))
+                .thenReturn(new DownloadResult(file, "instagram_abc", 2048, "mp4").withText(text));
+        when(s3.upload(any(), eq("guild-1"), eq("corr-caption"), anyInt())).thenReturn("guild-1/corr-caption.mp4");
+
+        orchestrator.process(interaction("corr-caption", "https://www.instagram.com/reel/abc/"));
+
+        var last = sentResponses().getLast();
+        assertThat(last.content()).isEqualTo("**@deiltonc.oficial**\nRecebendo dividendos #ativos #fyp");
+        assertThat(last.attachments()).singleElement()
+                .satisfies(att -> assertThat(att.name()).isEqualTo("instagram_abc.mp4"));
     }
 
     @Test
