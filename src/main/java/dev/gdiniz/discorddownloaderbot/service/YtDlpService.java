@@ -6,6 +6,7 @@ import dev.gdiniz.discorddownloaderbot.dto.DownloadException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadInterruptedException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadRequest;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadResult;
+import dev.gdiniz.discorddownloaderbot.dto.LiveContentException;
 import dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException;
 import dev.gdiniz.discorddownloaderbot.util.ProcessRunner;
 import io.github.resilience4j.bulkhead.annotation.Bulkhead;
@@ -41,6 +42,16 @@ public class YtDlpService {
      * DirectMediaDownloadService instead.
      */
     static final String EXTRACTORS = "default,-generic";
+    static final String NOT_LIVE_FILTER =
+            "!is_live & live_status!=?is_live & live_status!=?is_upcoming & live_status!=?post_live";
+
+    private static final List<String> LIVE_MARKERS = List.of(
+            "does not pass filter",
+            "live event will begin",
+            "this live event",
+            "premieres in",
+            "is_live"
+    );
 
     private static final List<String> UNAVAILABLE_MARKERS = List.of(
             "unsupported url",
@@ -163,6 +174,11 @@ public class YtDlpService {
         }
         cookieJar.commit(cookies);
 
+        if (isLiveOutput(processResult.output())) {
+            log.info("yt-dlp skipped a live stream: correlationId={}", request.correlationId());
+            throw new LiveContentException("yt-dlp skipped a live stream");
+        }
+
         Path downloaded = findDownloadedFile(outputDir, writableCookies);
         if (downloaded == null) {
             throw new DownloadException("yt-dlp completed without producing a media file");
@@ -203,6 +219,8 @@ public class YtDlpService {
         command.add("youtubepot-bgutilhttp:base_url=" + providerUrl);
         command.add("--use-extractors");
         command.add(EXTRACTORS);
+        command.add("--match-filter");
+        command.add(NOT_LIVE_FILTER);
         command.add("--format");
         command.add(FORMAT);
         command.add("--format-sort");
@@ -259,6 +277,9 @@ public class YtDlpService {
     static DownloadException classifyFailure(int exitCode, String error) {
         String message = "yt-dlp exited with code " + exitCode + (error.isBlank() ? "" : ": " + error);
         String lower = error.toLowerCase(Locale.ROOT);
+        if (LIVE_MARKERS.stream().anyMatch(lower::contains)) {
+            return new LiveContentException(message);
+        }
         if (UNAVAILABLE_MARKERS.stream().anyMatch(lower::contains)) {
             return new ContentUnavailableException(message);
         }
@@ -266,6 +287,10 @@ public class YtDlpService {
             return new SourceBlockedException(message);
         }
         return new DownloadException(message);
+    }
+
+    static boolean isLiveOutput(String output) {
+        return output != null && output.toLowerCase(Locale.ROOT).contains("does not pass filter");
     }
 
     private static String maxFileSize(long bytes) {

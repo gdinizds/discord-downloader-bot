@@ -160,6 +160,20 @@ class DownloadOrchestratorTest {
     }
 
     @Test
+    void liveStreamsAreRefusedWithoutTryingOtherDownloaders() throws Exception {
+        String url = "https://www.youtube.com/watch?v=live";
+        when(cobalt.execute(any(), anyLong()))
+                .thenThrow(new dev.gdiniz.discorddownloaderbot.dto.LiveContentException("live"));
+
+        orchestrator.process(interaction("corr-live", url));
+
+        verify(ytDlp, never()).execute(any(), anyLong());
+        verify(directDownload, never()).download(any(), anyLong());
+        assertThat(sentResponses().getLast().content()).isEqualTo(DownloadOrchestrator.MSG_LIVE);
+        assertThat(savedStatuses).last().isEqualTo(DownloadStatus.FAILED);
+    }
+
+    @Test
     void instagramFallsBackToYtDlpWhenCobaltFindsNothing() throws Exception {
         String url = "https://www.instagram.com/reel/abc/";
         var file = downloaded("corr-ig-empty", "reel.mp4", 2048);

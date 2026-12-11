@@ -13,6 +13,7 @@ import dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadRequest;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadResult;
 import dev.gdiniz.discorddownloaderbot.dto.GatewayResponse;
+import dev.gdiniz.discorddownloaderbot.dto.LiveContentException;
 import dev.gdiniz.discorddownloaderbot.kafka.ResponseProducer;
 import dev.gdiniz.discorddownloaderbot.util.MetadataUtils;
 import dev.gdiniz.discorddownloaderbot.util.PostCaptionFormatter;
@@ -53,6 +54,7 @@ public class DownloadOrchestrator implements DisposableBean {
 
     static final String MSG_IN_PROGRESS = "⏳ Download em andamento...";
     static final String MSG_INVALID_URL = "❌ Link inválido. Envie um link público começando com http:// ou https://.";
+    static final String MSG_LIVE = "❌ Lives não são suportadas. Envie o link de novo quando a transmissão terminar e o vídeo estiver disponível.";
     static final String MSG_UNAVAILABLE = "❌ O conteúdo não está disponível (privado, removido ou link não suportado).";
     static final String MSG_BLOCKED = "❌ A plataforma limitou o acesso no momento (rate limit ou login exigido). Tente novamente mais tarde.";
     static final String MSG_GENERIC_FAILURE = "❌ Não foi possível baixar o conteúdo. Verifique se o link é válido e tente novamente.";
@@ -431,6 +433,7 @@ public class DownloadOrchestrator implements DisposableBean {
             return "⏱ Tempo limite de **%ds** atingido. Tente com um arquivo mais curto."
                     .formatted(properties.processingTimeoutSeconds());
         }
+        if (e instanceof LiveContentException) return MSG_LIVE;
         if (e instanceof ContentUnavailableException) return MSG_UNAVAILABLE;
         if (e instanceof SourceBlockedException) return MSG_BLOCKED;
         if (e instanceof DownloadException) return MSG_GENERIC_FAILURE;
@@ -439,6 +442,7 @@ public class DownloadOrchestrator implements DisposableBean {
 
     private static String failureReason(Exception e, boolean timedOut) {
         if (timedOut) return "Timeout";
+        if (e instanceof LiveContentException) return "Live";
         if (e instanceof ContentUnavailableException) return "ContentUnavailable";
         if (e instanceof SourceBlockedException) return "SourceBlocked";
         return e.getClass().getSimpleName();
@@ -554,7 +558,7 @@ public class DownloadOrchestrator implements DisposableBean {
     }
 
     private static void rethrowIfAborted(DownloadException e, AtomicBoolean timedOut) {
-        if (timedOut.get() || e instanceof DownloadInterruptedException) {
+        if (timedOut.get() || e instanceof DownloadInterruptedException || e instanceof LiveContentException) {
             throw e;
         }
         String message = e.getMessage();
@@ -567,7 +571,8 @@ public class DownloadOrchestrator implements DisposableBean {
         if (failures.isEmpty()) {
             return new DownloadException("No downloader could handle this link");
         }
-        return failures.stream().filter(ContentUnavailableException.class::isInstance).findFirst()
+        return failures.stream().filter(LiveContentException.class::isInstance).findFirst()
+                .or(() -> failures.stream().filter(ContentUnavailableException.class::isInstance).findFirst())
                 .or(() -> failures.stream().filter(SourceBlockedException.class::isInstance).findFirst())
                 .orElse(failures.getFirst());
     }
