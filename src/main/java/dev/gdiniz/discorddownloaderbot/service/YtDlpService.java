@@ -28,12 +28,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
 
 @Service
 public class YtDlpService {
 
     private static final Logger log = LoggerFactory.getLogger(YtDlpService.class);
     private static final String INSTAGRAM_HOST = "instagram.com";
+    private static final Set<String> YOUTUBE_HOSTS = Set.of("youtube.com", "youtu.be", "youtube-nocookie.com");
+    static final int YOUTUBE_ANONYMOUS_ATTEMPTS = 3;
+    private static final String FORBIDDEN_MARKER = "http error 403";
     /** Best video+audio, or the best single file; the quality limit is applied by {@link #formatSort}. */
     static final String FORMAT = "bv*+ba/b";
     /**
@@ -82,6 +86,16 @@ public class YtDlpService {
             "use --cookies",
             "cookies"
     );
+    private static final List<String> LOGIN_MARKERS = List.of(
+            "sign in",
+            "log in",
+            "login required",
+            "requires login",
+            "use --cookies",
+            "age-restricted",
+            "members-only",
+            "join this channel"
+    );
     private static final Set<String> MEDIA_EXTENSIONS = Set.of("mp4", "m4v", "mkv", "webm", "mov", "avi", "mp3", "m4a", "opus");
 
     private final DownloaderProperties properties;
@@ -89,6 +103,7 @@ public class YtDlpService {
     private final YtDlpCookieJar cookieJar;
     private final String providerUrl;
     private final String proxyUrl;
+    Duration youtubeRetryDelay = Duration.ofSeconds(1);
 
     public YtDlpService(DownloaderProperties properties,
                        @Value("${downloader.ytdlp-path:/opt/yt-dlp/bin/yt-dlp}") String binaryPath,
@@ -123,6 +138,17 @@ public class YtDlpService {
         }
     }
 
+    static boolean isYoutubeUrl(String url) {
+        try {
+            String host = URI.create(url).getHost();
+            if (host == null) return false;
+            String lower = host.toLowerCase(Locale.ROOT);
+            return YOUTUBE_HOSTS.stream().anyMatch(known -> lower.equals(known) || lower.endsWith("." + known));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private static boolean isInstagramHost(String host) {
         return host.equals(INSTAGRAM_HOST) || host.endsWith("." + INSTAGRAM_HOST);
     }
@@ -137,42 +163,28 @@ public class YtDlpService {
 
         Path outputDir = Path.of(properties.tmpDir(), request.correlationId());
         Path writableCookies = outputDir.resolve("yt-dlp-cookies.txt");
-        YtDlpCookieJar.Lease cookies = null;
         try {
             Files.createDirectories(outputDir);
-            // Instagram: Cobalt is the only client that uses the logged-in session (it tries
-            // anonymously first and keeps the rotated cookies). The same session showing up from a
-            // second client with another fingerprint is what makes Instagram invalidate it, so
-            // yt-dlp always goes in anonymously there.
-            if (!isInstagramUrl(request.url())) {
-                cookies = cookieJar.checkout(writableCookies);
-            }
         } catch (IOException e) {
             throw new DownloadException("Failed to prepare yt-dlp working directory", e);
         }
 
-        List<String> command = buildCommand(request, maxBytes, outputDir,
-                cookies != null ? cookies.file() : null);
+        long deadline = System.nanoTime()
+                + Duration.ofSeconds(Math.max(1, properties.processingTimeoutSeconds())).toNanos();
         ProcessRunner.Result processResult;
-        try {
-            processResult = ProcessRunner.run(command,
-                    Duration.ofSeconds(Math.max(1, properties.processingTimeoutSeconds())), 50, true);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new DownloadInterruptedException("yt-dlp interrupted", e);
-        } catch (TimeoutException e) {
-            throw new DownloadInterruptedException("yt-dlp timed out", e);
-        } catch (IOException e) {
-            throw new DownloadException("yt-dlp execution failed", e);
+        if (isYoutubeUrl(request.url())) {
+            processResult = runYoutube(request, maxBytes, outputDir, writableCookies, deadline);
+        } else {
+            // Instagram: Cobalt is the only client that uses the logged-in session (it tries
+            // anonymously first and keeps the rotated cookies). The same session showing up from a
+            // second client with another fingerprint is what makes Instagram invalidate it, so
+            // yt-dlp always goes in anonymously there.
+            YtDlpCookieJar.Lease cookies = isInstagramUrl(request.url()) ? null : checkoutCookies(writableCookies);
+            processResult = run(request, maxBytes, outputDir, cookies, deadline);
         }
-
         if (!processResult.succeeded()) {
-            String error = lastErrorLine(processResult.output());
-            log.warn("yt-dlp failed: correlationId={} exitCode={} error={}",
-                    request.correlationId(), processResult.exitCode(), error);
-            throw classifyFailure(processResult.exitCode(), error);
+            throw failure(processResult);
         }
-        cookieJar.commit(cookies);
 
         if (isLiveOutput(processResult.output())) {
             log.info("yt-dlp skipped a live stream: correlationId={}", request.correlationId());
@@ -206,12 +218,128 @@ public class YtDlpService {
         return new DownloadResult(downloaded, title, size, extension, List.of(downloaded));
     }
 
+    /**
+     * YouTube works better without an account: stale cookies make it answer 403 for videos anyone
+     * can watch. So go in anonymously, repeat on 403 (it is often transient), and use the cookies
+     * only when the video asks for a login.
+     */
+    private ProcessRunner.Result runYoutube(DownloadRequest request, long maxBytes, Path outputDir,
+                                            Path writableCookies, long deadline) {
+        Set<Path> existing = listFiles(outputDir);
+        ProcessRunner.Result result = run(request, maxBytes, outputDir, null, deadline);
+        for (int attempt = 2; attempt <= YOUTUBE_ANONYMOUS_ATTEMPTS && isForbidden(result); attempt++) {
+            pause(youtubeRetryDelay);
+            deleteNewFiles(outputDir, existing);
+            log.info("Retrying YouTube after a 403: correlationId={} attempt={}", request.correlationId(), attempt);
+            result = run(request, maxBytes, outputDir, null, deadline);
+        }
+        if (result.succeeded() || !requiresLogin(lastErrorLine(result.output()))) {
+            return result;
+        }
+
+        YtDlpCookieJar.Lease cookies = checkoutCookies(writableCookies);
+        if (cookies == null) {
+            return result;
+        }
+        deleteNewFiles(outputDir, existing, writableCookies);
+        log.info("YouTube asked for a login, retrying with cookies: correlationId={}", request.correlationId());
+        ProcessRunner.Result withCookies = run(request, maxBytes, outputDir, cookies, deadline);
+        // With a dead session the second error is a side effect; the login request is the real reason.
+        return !withCookies.succeeded() && hasInvalidCookies(withCookies.output()) ? result : withCookies;
+    }
+
+    private YtDlpCookieJar.Lease checkoutCookies(Path writableCookies) {
+        try {
+            return cookieJar.checkout(writableCookies);
+        } catch (IOException e) {
+            throw new DownloadException("Failed to prepare yt-dlp working directory", e);
+        }
+    }
+
+    private ProcessRunner.Result run(DownloadRequest request, long maxBytes, Path outputDir,
+                                     YtDlpCookieJar.Lease cookies, long deadline) {
+        List<String> command = buildCommand(request, maxBytes, outputDir, cookies != null ? cookies.file() : null);
+        ProcessRunner.Result result;
+        try {
+            Duration remaining = Duration.ofNanos(Math.max(1_000_000L, deadline - System.nanoTime()));
+            result = ProcessRunner.run(command, remaining, 50, true);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DownloadInterruptedException("yt-dlp interrupted", e);
+        } catch (TimeoutException e) {
+            throw new DownloadInterruptedException("yt-dlp timed out", e);
+        } catch (IOException e) {
+            throw new DownloadException("yt-dlp execution failed", e);
+        }
+
+        if (cookies != null && hasInvalidCookies(result.output())) {
+            log.warn("Cookies are no longer valid, renew them in Vault: correlationId={} url={}",
+                    request.correlationId(), request.url());
+        }
+        if (result.succeeded()) {
+            cookieJar.commit(cookies);
+        } else {
+            log.warn("yt-dlp failed: correlationId={} exitCode={} cookies={} error={}", request.correlationId(),
+                    result.exitCode(), cookies != null, lastErrorLine(result.output()));
+        }
+        return result;
+    }
+
+    private static DownloadException failure(ProcessRunner.Result result) {
+        return classifyFailure(result.exitCode(), lastErrorLine(result.output()));
+    }
+
+    private static boolean isForbidden(ProcessRunner.Result result) {
+        return !result.succeeded()
+                && lastErrorLine(result.output()).toLowerCase(Locale.ROOT).contains(FORBIDDEN_MARKER);
+    }
+
+    static boolean requiresLogin(String error) {
+        String lower = error.toLowerCase(Locale.ROOT);
+        return LOGIN_MARKERS.stream().anyMatch(lower::contains);
+    }
+
+    static boolean hasInvalidCookies(String output) {
+        return output != null && output.toLowerCase(Locale.ROOT).contains("cookies are no longer valid");
+    }
+
+    private static void pause(Duration delay) {
+        try {
+            Thread.sleep(delay);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DownloadInterruptedException("yt-dlp interrupted", e);
+        }
+    }
+
+    private static Set<Path> listFiles(Path dir) {
+        try (var files = Files.list(dir)) {
+            return files.filter(Files::isRegularFile).collect(Collectors.toSet());
+        } catch (IOException e) {
+            throw new DownloadException("Failed to inspect yt-dlp output directory", e);
+        }
+    }
+
+    /** With --no-part, a failed run leaves truncated media under its final name. */
+    private static void deleteNewFiles(Path dir, Set<Path> existing, Path... keep) {
+        for (Path file : listFiles(dir)) {
+            if (existing.contains(file) || List.of(keep).contains(file)) continue;
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException e) {
+                throw new DownloadException("Failed to clean up a failed yt-dlp run", e);
+            }
+        }
+    }
+
     List<String> buildCommand(DownloadRequest request, long maxBytes, Path outputDir, Path writableCookies) {
         var command = new ArrayList<String>();
         command.add(binaryPath);
         command.add("--no-playlist");
         command.add("--no-progress");
-        command.add("--no-warnings");
+        if (writableCookies == null) {
+            command.add("--no-warnings"); // kept with cookies: that is how yt-dlp reports a dead session
+        }
         command.add("--no-part");
         command.add("--js-runtimes");
         command.add("node");
@@ -284,7 +412,7 @@ public class YtDlpService {
             return new ContentUnavailableException(message);
         }
         if (BLOCKED_MARKERS.stream().anyMatch(lower::contains)) {
-            return new SourceBlockedException(message);
+            return new SourceBlockedException(message, lower.contains(FORBIDDEN_MARKER));
         }
         return new DownloadException(message);
     }
