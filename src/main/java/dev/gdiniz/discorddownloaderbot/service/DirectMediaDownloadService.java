@@ -162,7 +162,7 @@ public class DirectMediaDownloadService {
                 }
                 if (status == 401 || status == 403 || status == 429) {
                     closeQuietly(response);
-                    throw new SourceBlockedException("Direct download returned HTTP " + status);
+                    throw new SourceBlockedException("Direct download returned HTTP " + status, status == 403);
                 }
                 if (status >= 400) {
                     closeQuietly(response);

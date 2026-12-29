@@ -57,6 +57,7 @@ public class DownloadOrchestrator implements DisposableBean {
     static final String MSG_LIVE = "❌ Lives não são suportadas. Envie o link de novo quando a transmissão terminar e o vídeo estiver disponível.";
     static final String MSG_UNAVAILABLE = "❌ O conteúdo não está disponível (privado, removido ou link não suportado).";
     static final String MSG_BLOCKED = "❌ A plataforma limitou o acesso no momento (rate limit ou login exigido). Tente novamente mais tarde.";
+    static final String MSG_FORBIDDEN = "❌ A plataforma recusou o download deste conteúdo (erro 403). Tente novamente em alguns minutos.";
     static final String MSG_GENERIC_FAILURE = "❌ Não foi possível baixar o conteúdo. Verifique se o link é válido e tente novamente.";
     static final String MSG_UNEXPECTED = "❌ Ocorreu um erro inesperado ao processar o download. Tente novamente em instantes.";
 
@@ -435,7 +436,7 @@ public class DownloadOrchestrator implements DisposableBean {
         }
         if (e instanceof LiveContentException) return MSG_LIVE;
         if (e instanceof ContentUnavailableException) return MSG_UNAVAILABLE;
-        if (e instanceof SourceBlockedException) return MSG_BLOCKED;
+        if (e instanceof SourceBlockedException blocked) return blocked.isForbidden() ? MSG_FORBIDDEN : MSG_BLOCKED;
         if (e instanceof DownloadException) return MSG_GENERIC_FAILURE;
         return MSG_UNEXPECTED;
     }

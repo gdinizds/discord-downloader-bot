@@ -11,6 +11,7 @@ import dev.gdiniz.discorddownloaderbot.dto.DownloadRequest;
 import dev.gdiniz.discorddownloaderbot.dto.DownloadResult;
 import dev.gdiniz.discorddownloaderbot.dto.PostText;
 import dev.gdiniz.discorddownloaderbot.dto.GatewayResponse;
+import dev.gdiniz.discorddownloaderbot.dto.SourceBlockedException;
 import dev.gdiniz.discorddownloaderbot.kafka.ResponseProducer;
 import dev.gdiniz.discorddownloaderbot.testsupport.FakeTools;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -401,6 +402,18 @@ class DownloadOrchestratorTest {
 
         assertThat(sentResponses().getLast().content()).isEqualTo(DownloadOrchestrator.MSG_UNAVAILABLE);
         assertThat(savedStatuses).last().isEqualTo(DownloadStatus.FAILED);
+    }
+
+    @Test
+    void forbiddenAndRateLimitedGetDifferentMessages() {
+        when(cobalt.execute(any(), anyLong())).thenThrow(new SourceBlockedException("HTTP 403", true))
+                .thenThrow(new SourceBlockedException("HTTP 429"));
+
+        orchestrator.process(interaction("corr-403", "https://www.instagram.com/p/abc/"));
+        assertThat(sentResponses().getLast().content()).isEqualTo(DownloadOrchestrator.MSG_FORBIDDEN);
+
+        orchestrator.process(interaction("corr-429", "https://www.instagram.com/p/abc/"));
+        assertThat(sentResponses().getLast().content()).isEqualTo(DownloadOrchestrator.MSG_BLOCKED);
     }
 
     @Test
