@@ -190,6 +190,8 @@ class YtDlpServiceTest {
 
     private static final String FORBIDDEN = "ERROR: unable to download video data: HTTP Error 403: Forbidden";
     private static final String LOGIN = "ERROR: [youtube] abc: Sign in to confirm your age";
+    private static final String BOT_CHECK =
+            "ERROR: [youtube] abc: Sign in to confirm you\u2019re not a bot. Use --cookies for the authentication";
     private static final String STALE =
             "WARNING: [youtube] The provided YouTube account cookies are no longer valid.";
 
@@ -208,6 +210,7 @@ class YtDlpServiceTest {
                   case "$1" in
                     --output) dir="${2%/*}"; shift 2 ;;
                     --cookies) mode=cookies; shift 2 ;;
+                    youtube:player_client=web_embedded) mode=embedded; shift ;;
                     *) shift ;;
                   esac
                 done
@@ -298,6 +301,40 @@ class YtDlpServiceTest {
                 .isInstanceOfSatisfying(SourceBlockedException.class, e -> assertThat(e.isForbidden()).isFalse())
                 .hasMessageContaining("Sign in to confirm your age");
         assertThat(runs()).containsExactly("anonymous", "cookies");
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void youtubeBotCheckIsRetriedWithTheEmbeddedPlayerBeforeTheCookies() throws Exception {
+        var result = youtubeService(fail(BOT_CHECK), OK).execute(youtubeRequest(), 26_214_400L);
+
+        assertThat(runs()).containsExactly("anonymous", "embedded");
+        assertThat(result.filePath()).hasFileName("ok.mp4");
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void youtubeBotCheckFallsBackToCookiesAndDropsTheTruncatedFile() throws Exception {
+        var service = youtubeService(fail(BOT_CHECK),
+                "printf 'a truncated file' > \"$dir/broken.mp4\"; " + fail(FORBIDDEN), OK);
+
+        var result = service.execute(youtubeRequest(), 26_214_400L);
+
+        assertThat(runs()).containsExactly("anonymous", "embedded", "cookies");
+        assertThat(result.filePath()).hasFileName("ok.mp4");
+        assertThat(result.filePath().resolveSibling("broken.mp4")).doesNotExist();
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void youtubeReportsTheBotCheckWhenEverythingFails() throws Exception {
+        var service = youtubeService(fail(BOT_CHECK), fail("ERROR: [youtube] abc: Video unavailable"),
+                fail(STALE, BOT_CHECK));
+
+        assertThatThrownBy(() -> service.execute(youtubeRequest(), 26_214_400L))
+                .isInstanceOfSatisfying(SourceBlockedException.class, e -> assertThat(e.isForbidden()).isFalse())
+                .hasMessageContaining("not a bot");
+        assertThat(runs()).containsExactly("anonymous", "embedded", "cookies");
     }
 
     @Test
