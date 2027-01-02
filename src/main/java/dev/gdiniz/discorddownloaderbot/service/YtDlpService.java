@@ -37,6 +37,9 @@ public class YtDlpService {
     private static final String INSTAGRAM_HOST = "instagram.com";
     private static final Set<String> YOUTUBE_HOSTS = Set.of("youtube.com", "youtu.be", "youtube-nocookie.com");
     static final int YOUTUBE_ANONYMOUS_ATTEMPTS = 3;
+    /** Player for embeds: still served (with a PO token) when YouTube distrusts the server's IP. */
+    static final String YOUTUBE_EMBEDDED_CLIENT = "web_embedded";
+    private static final String BOT_CHECK_MARKER = "not a bot";
     private static final String FORBIDDEN_MARKER = "http error 403";
     /** Best video+audio, or the best single file; the quality limit is applied by {@link #formatSort}. */
     static final String FORMAT = "bv*+ba/b";
@@ -221,7 +224,8 @@ public class YtDlpService {
     /**
      * YouTube works better without an account: stale cookies make it answer 403 for videos anyone
      * can watch. So go in anonymously, repeat on 403 (it is often transient), and use the cookies
-     * only when the video asks for a login.
+     * only when the video asks for a login. A "confirm you're not a bot" is about the IP rather than
+     * the video, so the embedded player gets a try before the account does.
      */
     private ProcessRunner.Result runYoutube(DownloadRequest request, long maxBytes, Path outputDir,
                                             Path writableCookies, long deadline) {
@@ -235,6 +239,15 @@ public class YtDlpService {
         }
         if (result.succeeded() || !requiresLogin(lastErrorLine(result.output()))) {
             return result;
+        }
+
+        if (isBotCheck(lastErrorLine(result.output()))) {
+            deleteNewFiles(outputDir, existing);
+            log.info("YouTube bot check, retrying with the embedded player: correlationId={}", request.correlationId());
+            ProcessRunner.Result embedded = run(request, maxBytes, outputDir, null, YOUTUBE_EMBEDDED_CLIENT, deadline);
+            if (embedded.succeeded()) {
+                return embedded;
+            }
         }
 
         YtDlpCookieJar.Lease cookies = checkoutCookies(writableCookies);
@@ -258,7 +271,13 @@ public class YtDlpService {
 
     private ProcessRunner.Result run(DownloadRequest request, long maxBytes, Path outputDir,
                                      YtDlpCookieJar.Lease cookies, long deadline) {
-        List<String> command = buildCommand(request, maxBytes, outputDir, cookies != null ? cookies.file() : null);
+        return run(request, maxBytes, outputDir, cookies, null, deadline);
+    }
+
+    private ProcessRunner.Result run(DownloadRequest request, long maxBytes, Path outputDir,
+                                     YtDlpCookieJar.Lease cookies, String youtubeClient, long deadline) {
+        List<String> command = buildCommand(request, maxBytes, outputDir,
+                cookies != null ? cookies.file() : null, youtubeClient);
         ProcessRunner.Result result;
         try {
             Duration remaining = Duration.ofNanos(Math.max(1_000_000L, deadline - System.nanoTime()));
@@ -299,6 +318,10 @@ public class YtDlpService {
         return LOGIN_MARKERS.stream().anyMatch(lower::contains);
     }
 
+    static boolean isBotCheck(String error) {
+        return error.toLowerCase(Locale.ROOT).contains(BOT_CHECK_MARKER);
+    }
+
     static boolean hasInvalidCookies(String output) {
         return output != null && output.toLowerCase(Locale.ROOT).contains("cookies are no longer valid");
     }
@@ -333,6 +356,11 @@ public class YtDlpService {
     }
 
     List<String> buildCommand(DownloadRequest request, long maxBytes, Path outputDir, Path writableCookies) {
+        return buildCommand(request, maxBytes, outputDir, writableCookies, null);
+    }
+
+    private List<String> buildCommand(DownloadRequest request, long maxBytes, Path outputDir, Path writableCookies,
+                                      String youtubeClient) {
         var command = new ArrayList<String>();
         command.add(binaryPath);
         command.add("--no-playlist");
@@ -345,6 +373,10 @@ public class YtDlpService {
         command.add("node");
         command.add("--extractor-args");
         command.add("youtubepot-bgutilhttp:base_url=" + providerUrl);
+        if (youtubeClient != null) {
+            command.add("--extractor-args");
+            command.add("youtube:player_client=" + youtubeClient);
+        }
         command.add("--use-extractors");
         command.add(EXTRACTORS);
         command.add("--match-filter");
